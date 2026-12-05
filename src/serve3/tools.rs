@@ -16,7 +16,7 @@ use super::driven::{self, Driven, Side};
 use super::errors::{self, Code, Refusal};
 use super::journal::{self, Entry, Ledger, Made};
 use super::page::{self, PAGE_WORDS};
-use super::schema::{choice, object, property, whole, with, word};
+use super::schema::{choice, needed_unless, object, property, whole, with, word};
 use super::transport::{ANSWER_MOST, DEPTH_MOST, ID_MOST, LINE_MOST, PROTOCOL};
 use super::{
     DIGITS, Failed, Listed, Live, PAGE_BYTES, POOL_LEAST_CELLS, READ_MOST, SLICE_MOST, STEP_MOST,
@@ -598,15 +598,25 @@ fn step_shown() -> Json {
 }
 
 fn read_shown() -> Json {
-    tool(
+    let shown = tool(
         "grit_world_read",
         &format!(
             "Read the cells of a box, corners included, x fastest, then y, then z, and count them by kind. At most {READ_MOST} cells."
         ),
         vec![
             ("world", world_number()),
-            ("from", corner_shown("the least corner, [x, y, z]")),
-            ("to", corner_shown("the greatest corner, [x, y, z]")),
+            (
+                "from",
+                corner_shown(
+                    "the least corner, [x, y, z]; needed unless form is absorbed or tiles",
+                ),
+            ),
+            (
+                "to",
+                corner_shown(
+                    "the greatest corner, [x, y, z]; needed unless form is absorbed or tiles",
+                ),
+            ),
             ("plane", read_plane_shown()),
             ("current", current_shown()),
             (
@@ -662,7 +672,21 @@ fn read_shown() -> Json {
             ),
         ],
         &["world"],
-    )
+    );
+    match shown {
+        Json::Map(held) => Json::Map(
+            held.into_iter()
+                .map(|(key, one)| match key.as_str() {
+                    "inputSchema" => (
+                        key,
+                        needed_unless(one, "form", &["absorbed", "tiles"], &["from", "to"]),
+                    ),
+                    _ => (key, one),
+                })
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 fn slice_shown() -> Json {

@@ -21,7 +21,7 @@ pub enum Wrong {
     Count,
 }
 
-pub const KEYWORDS: [&str; 12] = [
+pub const KEYWORDS: [&str; 16] = [
     "type",
     "description",
     "properties",
@@ -34,6 +34,10 @@ pub const KEYWORDS: [&str; 12] = [
     "maxItems",
     "enum",
     "default",
+    "if",
+    "then",
+    "else",
+    "allOf",
 ];
 
 #[must_use]
@@ -91,6 +95,30 @@ pub fn object(properties: Vec<(&str, Json)>, required: &[&str]) -> Json {
         ),
         ("additionalProperties", Json::Bool(false)),
     ])
+}
+
+/// `schema` with `needed` required unless `field` is given as one of
+/// `except`: an `if` of `field` among `except`, with `else` requiring
+/// `needed`. A missing `field` takes the `else`.
+#[must_use]
+pub fn needed_unless(schema: Json, field: &str, except: &[&str], needed: &[&str]) -> Json {
+    let words = |held: &[&str]| Json::List(held.iter().map(|one| text(one)).collect());
+    with(
+        schema,
+        vec![
+            (
+                "if",
+                map(vec![
+                    ("required", words(&[field])),
+                    (
+                        "properties",
+                        map(vec![(field, map(vec![("enum", words(except))]))]),
+                    ),
+                ]),
+            ),
+            ("else", map(vec![("required", words(needed))])),
+        ],
+    )
 }
 
 #[must_use]
@@ -214,6 +242,78 @@ fn kind_of(value: &Json) -> &'static str {
 }
 
 fn walk(schema: &Json, value: &Json, path: &str, check: Check) -> Result<Json, Found> {
+    let out = shaped(schema, value, path, check)?;
+    if check == Check::Whole {
+        applied(schema, value, path, check)?;
+    }
+    Ok(out)
+}
+
+fn applied(schema: &Json, value: &Json, path: &str, check: Check) -> Result<(), Found> {
+    for rule in schema.get("allOf").and_then(Json::list).unwrap_or(&[]) {
+        walk(rule, value, path, check)?;
+    }
+    if let Some(test) = schema.get("if") {
+        let branch = if walk(test, value, path, check).is_ok() {
+            schema.get("then")
+        } else {
+            schema.get("else")
+        };
+        if let Some(branch) = branch {
+            walk(branch, value, path, check)?;
+        }
+    }
+    Ok(())
+}
+
+fn untyped(schema: &Json, value: &Json, path: &str, check: Check) -> Result<Json, Found> {
+    if let Some(allowed) = schema.get("enum").and_then(Json::list)
+        && !allowed.contains(value)
+    {
+        return Err(found(
+            Wrong::Choice,
+            path,
+            Some(Json::List(allowed.to_vec())),
+            format!(
+                "{} is {}, which is not one of {}",
+                named(path),
+                shown_value(value),
+                allowed
+                    .iter()
+                    .map(crate::wire::written)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    }
+    let Json::Map(held) = value else {
+        return Ok(value.clone());
+    };
+    for required in schema.get("required").and_then(Json::list).unwrap_or(&[]) {
+        let Some(required) = required.text() else {
+            continue;
+        };
+        if !held.iter().any(|(key, _)| key == required) {
+            let here = keyed(path, required);
+            return Err(found(
+                Wrong::Missing,
+                &here,
+                None,
+                format!("{} is missing", named(&here)),
+            ));
+        }
+    }
+    if let Some(Json::Map(properties)) = schema.get("properties") {
+        for (name, inner) in properties {
+            if let Some((_, one)) = held.iter().find(|(key, _)| key == name) {
+                walk(inner, one, &keyed(path, name), check)?;
+            }
+        }
+    }
+    Ok(value.clone())
+}
+
+fn shaped(schema: &Json, value: &Json, path: &str, check: Check) -> Result<Json, Found> {
     let kinds = schema.get("type").and_then(Json::list);
     if matches!(value, Json::Null)
         && kinds.is_some_and(|held| held.iter().any(|one| one.text() == Some("null")))
@@ -246,6 +346,7 @@ fn walk(schema: &Json, value: &Json, path: &str, check: Check) -> Result<Json, F
         )
     };
     match kind {
+        "" if whole => untyped(schema, value, path, check),
         "object" => {
             let Json::Map(held) = value else {
                 if whole || path == "$" {

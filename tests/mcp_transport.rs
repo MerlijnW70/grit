@@ -721,8 +721,59 @@ fn path_of(path: &str, key: &str) -> String {
 }
 
 fn faults(schema: &Json, value: &Json, path: &str, whole: bool, out: &mut Vec<(String, Wrong)>) {
+    shape_faults(schema, value, path, whole, out);
+    if !whole {
+        return;
+    }
+    for rule in schema.get("allOf").and_then(Json::list).unwrap_or(&[]) {
+        faults(rule, value, path, whole, out);
+    }
+    if let Some(test) = schema.get("if") {
+        let mut tried = Vec::new();
+        faults(test, value, path, whole, &mut tried);
+        let branch = if tried.is_empty() {
+            schema.get("then")
+        } else {
+            schema.get("else")
+        };
+        if let Some(branch) = branch {
+            faults(branch, value, path, whole, out);
+        }
+    }
+}
+
+fn untyped_faults(schema: &Json, value: &Json, path: &str, out: &mut Vec<(String, Wrong)>) {
+    if let Some(allowed) = schema.get("enum").and_then(Json::list)
+        && !allowed.contains(value)
+    {
+        out.push((path.to_owned(), Wrong::Choice));
+    }
+    let Json::Map(held) = value else { return };
+    for required in schema.get("required").and_then(Json::list).unwrap_or(&[]) {
+        let required = required.text().unwrap();
+        if !held.iter().any(|(name, _)| name == required) {
+            out.push((path_of(path, required), Wrong::Missing));
+        }
+    }
+    if let Some(Json::Map(properties)) = schema.get("properties") {
+        for (name, inner) in properties {
+            if let Some((_, one)) = held.iter().find(|(key, _)| key == name) {
+                faults(inner, one, &path_of(path, name), true, out);
+            }
+        }
+    }
+}
+
+fn shape_faults(
+    schema: &Json,
+    value: &Json,
+    path: &str,
+    whole: bool,
+    out: &mut Vec<(String, Wrong)>,
+) {
     let kind = schema.get("type").and_then(Json::text).unwrap_or("");
     match kind {
+        "" if whole => untyped_faults(schema, value, path, out),
         "object" => {
             let Json::Map(held) = value else {
                 if whole || path == "$" {
@@ -858,6 +909,29 @@ fn sample(schema: &Json, rng: &mut Rng, flat: bool) -> Json {
                 for (name, inner) in properties {
                     if required.contains(&name.as_str()) || rng.chance(2) {
                         held.push((name.clone(), sample(inner, rng, flat)));
+                    }
+                }
+                let mut rules: Vec<&Json> = vec![schema];
+                rules.extend(schema.get("allOf").and_then(Json::list).unwrap_or(&[]));
+                for rule in rules {
+                    let Some(test) = rule.get("if") else { continue };
+                    let mut tried = Vec::new();
+                    faults(test, &Json::Map(held.clone()), "$", true, &mut tried);
+                    let branch = if tried.is_empty() {
+                        rule.get("then")
+                    } else {
+                        rule.get("else")
+                    };
+                    let needed = branch
+                        .and_then(|one| one.get("required"))
+                        .and_then(Json::list)
+                        .unwrap_or(&[]);
+                    for name in needed.iter().filter_map(Json::text) {
+                        if !held.iter().any(|(key, _)| key == name)
+                            && let Some((_, inner)) = properties.iter().find(|(key, _)| key == name)
+                        {
+                            held.push((name.to_owned(), sample(inner, rng, flat)));
+                        }
                     }
                 }
             }
@@ -1031,6 +1105,10 @@ fn every_published_schema_and_its_validator_agree_on_a_thousand_argument_sets() 
         "maxItems",
         "enum",
         "default",
+        "if",
+        "then",
+        "else",
+        "allOf",
     ];
     let mut walk = vec![];
     for tool in &tools {
@@ -1052,7 +1130,8 @@ fn every_published_schema_and_its_validator_agree_on_a_thousand_argument_sets() 
                 "a keyword no validator reads: {key}"
             );
             match key.as_str() {
-                "items" => walk.push(one.clone()),
+                "items" | "if" | "then" | "else" => walk.push(one.clone()),
+                "allOf" => walk.extend(one.list().unwrap_or(&[]).iter().cloned()),
                 "properties" => {
                     if let Json::Map(inner) = one {
                         walk.extend(inner.iter().map(|(_, one)| one.clone()));

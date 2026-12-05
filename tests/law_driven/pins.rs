@@ -24,7 +24,7 @@ pub const RECORDED: [(&str, &str); 5] = [
     ),
     (
         "tools-list",
-        "c5281d9fc5c23ab3f0341a4691cdda0c761b9259a69bd8c2c0926703d999988a",
+        "3e6c0d9588b22da01766b37efa461a8556fc9f43a00d840d0a26aaa528e92e0f",
     ),
     (
         "describe",
