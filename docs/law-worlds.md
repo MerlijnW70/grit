@@ -167,6 +167,37 @@ A frame of a dense world with `absorb` is priced as its cells plus the border's 
 |---|---|---|
 | `absorb_wide` | twice an axis's border reaches its side, so no inside is left; `limit` is the widest that fits | `$.absorb[k]` |
 
+## Tiles: many small worlds in one
+
+`grit_world_create` takes `tiles`, `{"side": [tx, ty, tz], "wall": w}`: the world is cut into tiles of `tx` by `ty` by `tz` cells, and after every frame, on the device, every plane of every cell of a wall is zeroed. A cell is in a wall when `x mod tx < w` or `x mod tx >= tx - w`, or likewise for y with `ty` or z with `tz`. Each side is a power of two of at least 8 (`limits.tiles_side_least`) that divides the world's side on its axis, as the answer's `size` names it; `w` is at least 1, and `2 w` is less than every side. Rule and law worlds, dense and sparse, `alternate` and `parallel` all take it, and the answer names it as `tiles`. `tiles` and `absorb` together are refused: the walls of the tiles at the world's faces are already an absorbing border.
+
+A `parallel` world holds one world a bit, so a world with tiles holds one small world a tile and bit: tile `k` and bit `b` is the start written to bit `b` of the cells of tile `k`. Under a law that looks 1 cell away, a cell that reads across a tile's face reads a wall cell, which every frame leaves 0, so the tiles never see each other. Until the frame at which a live cell first enters its wall, a start equals, bit for bit and translated, the same start run alone in an unbounded world under the same law, for laws that look 1 cell away (`tests/survey_tiles.rs`).
+
+The device keeps one word a tile and bit, `first_absorbed`, which starts at `0xFFFFFFFF`. At the end of frame `f`, before the walls are zeroed, any wall cell of tile `k` with bit `b` set on any plane lowers the word of tile `k` and bit `b` to `f`. Frame `f` is the frame whose cells the world holds once it has run `f` frames from frame 0. Tiles are numbered x fastest, then y, then z. A write, a clear and a param change leave the words as they are: a clear empties cells, not the record of what reached a wall.
+
+`grit_world_read` with `form` `absorbed` answers the words that are set, ascending by tile then bit, without a box:
+
+| Field | Meaning |
+|---|---|
+| `cursor` (argument) | the entry the answer starts at, tile times 32 plus bit; 0 if left out |
+| `entries` | `[tile, bit, frame]` of each set word from `cursor` on, at most 65536 a call (`limits.absorbed_entries`), and fewer when their text would pass 491520 bytes (`limits.absorbed_bytes`) |
+| `next` | when more set words follow: the entry to give as `cursor` for them |
+| `set` | how many words of the whole world are set |
+| `tiles` | `side`, `wall`, `lattice` (tiles along x, y and z) and `count` |
+
+```json
+{"world":0,"form":"absorbed"}
+```
+
+The read moves 4 bytes a tile and bit back, whatever is set, and like every read it is not priced. A frame of a dense world with tiles is priced as its cells plus its wall cells; one of a sparse world as twice its held bricks' cells, as with `absorb`. The tiles and the words are journaled, saved (section `TILE` of the world file, see [the world format](world-format.md)), forked, opened and restored with the world. `grit_world_restore` refuses `unlike` between worlds with other tiles, and `grit_world_back` refuses `not_reversible`.
+
+| Code | When | `field` |
+|---|---|---|
+| `tiles_side` | a side that is not a power of two, under 8, or that does not divide the world's side; `limit` is the world's side on that axis | `$.tiles.side[k]` |
+| `tiles_wall` | `w` under 1, or `2 w` not less than a side; `limit` is the thickest wall that fits | `$.tiles.wall` |
+| `tiles_absorb` | `tiles` and `absorb` both given | `$.absorb` |
+| `read_form` | `form` `absorbed` on a world without tiles (at `$.form`); `from`, `to`, `current`, `since`, `mark`, `bits` or `format` with it; `cursor` with another form | the field named |
+
 ## Clearing bits of a box
 
 `grit_world_write` with `form` `clear` zeroes, on the device, the bits `bits` names (all 32 if left out) of every cell from `from` to `to`, corners included, on the planes `planes` names (every plane if left out; with `current` true the current plane). A box whose `from` is past its `to` on an axis wraps across the seam there. It wakes what changed, as a write does, and the answer names `cleared`, the words it changed.

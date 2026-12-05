@@ -30,7 +30,7 @@ Each section is a 4-byte ASCII tag, a `u64` count of payload words, then the pay
 | dense, law | `LAW `, `DENS`, `SUM ` |
 | sparse, law | `LAW `, `TABL`, `POOL`, `SUM ` |
 
-A world made with `absorb` has an `ABSB` section right after `RULE` or `LAW `; a world without one has none, so its file is as before.
+A world made with `absorb` has an `ABSB` section right after `RULE` or `LAW `; a world made with `tiles` has a `TILE` section there instead; a world with neither has none, so its file is as before. A file with both is `malformed`.
 
 | Tag | Payload words | Payload |
 |---|---|---|
@@ -40,9 +40,10 @@ A world made with `absorb` has an `ABSB` section right after `RULE` or `LAW `; a
 | `TABL` | (k+1)·bricks | first per brick its slot and its plane 0 value, then for each plane from 1 to k−1 one value per brick |
 | `POOL` | k·held·c | plane by plane, each plane the held bricks' cells, held brick `h` at `h`·c |
 | `ABSB` | 3 | the cells the border absorbs on x, y and z: not all 0, and twice each less than its side |
+| `TILE` | 4 + 32·tiles | the tile sides on x, y and z, each a power of two of at least 8 that divides the world's side, then the wall, at least 1 and twice it less than every side; then `first_absorbed`, one word a tile and bit, tile by tile (x fastest, then y, then z), bit 0 first in each tile, `0xFFFFFFFF` for a bit no wall has zeroed |
 | `SUM ` | 8 | 32 bytes: sha256 of every byte before the `SUM ` tag |
 
-`c` is the cells per brick, `bricks` is x·y·z / c, `held` the held bricks.
+`c` is the cells per brick, `bricks` is x·y·z / c, `held` the held bricks, `tiles` the world's cells over a tile's cells.
 
 A brick is uniform when each of its planes holds one word in all its cells: its slot is `0xFFFFFFFF`, and its value in each plane is that word. Otherwise it is held: its slot is `h` when it is the `h`-th held brick, counted from 0, and its value in every plane is 0. A held brick that is uniform in every plane is not canonical and is refused, so one world has one file. Files written by `World::save` before this rule (main up to `b70aeec`) could hold such a brick; by decision they are refused too, since the format is unreleased and none exist outside tests.
 
