@@ -47,18 +47,18 @@ const COUNT: u32 = 1;
 const START: u32 = 2;
 const VALUES: u32 = 3;
 const STRIDE: u32 = 4;
-const OVERFLOWED: u32 = 5;
-const DROPPED: u32 = 6;
-const HEAD: u32 = 8;
+pub(super) const OVERFLOWED: u32 = 5;
+pub(super) const DROPPED: u32 = 6;
+pub(super) const HEAD: u32 = 8;
 
 const LOGICAL_NOT: u16 = 168;
 
 const ATOMIC_U_MIN: u16 = 237;
 const ATOMIC_U_MAX: u16 = 239;
 
-const LEAST_X: u32 = 1;
+pub(super) const LEAST_X: u32 = 1;
 const MOST_X: u32 = 4;
-const HASH: u32 = 7;
+pub(super) const HASH: u32 = 7;
 
 /// The numbers of one tile and bit, as the device made them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +128,12 @@ impl Tail {
     #[must_use]
     pub const fn slots(&self) -> u32 {
         self.slots
+    }
+
+    /// The tiles each slot holds the records of.
+    #[must_use]
+    pub const fn tiles(&self) -> u32 {
+        self.tiles
     }
 }
 
@@ -201,26 +207,31 @@ struct Built {
     ring: Option<Ring>,
 }
 
-fn con(kernel: &mut Kernel<U32>, value: u32) -> Result<Id, LaneError> {
+pub(super) fn con(kernel: &mut Kernel<U32>, value: u32) -> Result<Id, LaneError> {
     Ok(kernel.module().constant_u32(value)?)
 }
 
-fn num(kernel: &mut Kernel<U32>, code: u16, left: Id, right: Id) -> Result<Id, LaneError> {
+pub(super) fn num(
+    kernel: &mut Kernel<U32>,
+    code: u16,
+    left: Id,
+    right: Id,
+) -> Result<Id, LaneError> {
     let uint = kernel.index_type();
     Ok(kernel.module().binary(code, uint, left, right)?)
 }
 
-fn add(kernel: &mut Kernel<U32>, left: Id, right: Id) -> Result<Id, LaneError> {
+pub(super) fn add(kernel: &mut Kernel<U32>, left: Id, right: Id) -> Result<Id, LaneError> {
     let uint = kernel.index_type();
     Ok(kernel.module().i_add(uint, left, right)?)
 }
 
-fn sub(kernel: &mut Kernel<U32>, left: Id, right: Id) -> Result<Id, LaneError> {
+pub(super) fn sub(kernel: &mut Kernel<U32>, left: Id, right: Id) -> Result<Id, LaneError> {
     let uint = kernel.index_type();
     Ok(kernel.module().i_sub(uint, left, right)?)
 }
 
-fn mul(kernel: &mut Kernel<U32>, left: Id, right: Id) -> Result<Id, LaneError> {
+pub(super) fn mul(kernel: &mut Kernel<U32>, left: Id, right: Id) -> Result<Id, LaneError> {
     let uint = kernel.index_type();
     Ok(kernel.module().i_mul(uint, left, right)?)
 }
@@ -241,22 +252,32 @@ fn low(kernel: &mut Kernel<U32>, value: Id, side: u32) -> Result<Id, LaneError> 
     num(kernel, op::BITWISE_AND, value, mask)
 }
 
-fn truth(kernel: &mut Kernel<U32>, code: u16, left: Id, right: Id) -> Result<Id, LaneError> {
+pub(super) fn truth(
+    kernel: &mut Kernel<U32>,
+    code: u16,
+    left: Id,
+    right: Id,
+) -> Result<Id, LaneError> {
     let kind = kernel.module().type_bool()?;
     Ok(kernel.module().binary(code, kind, left, right)?)
 }
 
-fn both(kernel: &mut Kernel<U32>, left: Id, right: Id) -> Result<Id, LaneError> {
+pub(super) fn both(kernel: &mut Kernel<U32>, left: Id, right: Id) -> Result<Id, LaneError> {
     let kind = kernel.module().type_bool()?;
     Ok(kernel.module().logical_and(kind, left, right)?)
 }
 
-fn pick(kernel: &mut Kernel<U32>, when: Id, yes: Id, other: Id) -> Result<Id, LaneError> {
+pub(super) fn pick(
+    kernel: &mut Kernel<U32>,
+    when: Id,
+    yes: Id,
+    other: Id,
+) -> Result<Id, LaneError> {
     let uint = kernel.index_type();
     Ok(kernel.module().select(uint, when, yes, other)?)
 }
 
-fn head(kernel: &mut Kernel<U32>, binding: u32, at: u32) -> Result<Id, LaneError> {
+pub(super) fn head(kernel: &mut Kernel<U32>, binding: u32, at: u32) -> Result<Id, LaneError> {
     let place = con(kernel, at)?;
     kernel.load_at(binding, place)
 }
@@ -308,7 +329,7 @@ fn plane_word(kernel: &mut Kernel<U32>, built: &Built, which: u32) -> Result<Id,
     pick(kernel, odd_frame, odd, even)
 }
 
-fn atomic_at(
+pub(super) fn atomic_at(
     kernel: &mut Kernel<U32>,
     code: u16,
     binding: u32,
@@ -325,7 +346,7 @@ fn atomic_at(
     Ok(())
 }
 
-fn bit_of(kernel: &mut Kernel<U32>, word: Id, bit: Id) -> Result<Id, LaneError> {
+pub(super) fn bit_of(kernel: &mut Kernel<U32>, word: Id, bit: Id) -> Result<Id, LaneError> {
     let shifted = num(kernel, op::SHIFT_RIGHT_LOGICAL, word, bit)?;
     let one = con(kernel, 1)?;
     num(kernel, op::BITWISE_AND, shifted, one)

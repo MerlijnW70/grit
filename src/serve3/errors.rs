@@ -119,9 +119,10 @@ pub enum Code {
     TilesWall,
     TilesAbsorb,
     TilesTail,
+    ClassesWant,
 }
 
-pub const CODES: [Code; 115] = [
+pub const CODES: [Code; 116] = [
     Code::Parse,
     Code::LineTooLong,
     Code::InvalidRequest,
@@ -237,6 +238,7 @@ pub const CODES: [Code; 115] = [
     Code::TilesWall,
     Code::TilesAbsorb,
     Code::TilesTail,
+    Code::ClassesWant,
 ];
 
 impl Code {
@@ -358,6 +360,7 @@ impl Code {
             Self::TilesWall => "tiles_wall",
             Self::TilesAbsorb => "tiles_absorb",
             Self::TilesTail => "tiles_tail",
+            Self::ClassesWant => "classes_want",
         }
     }
 
@@ -573,7 +576,7 @@ impl Code {
                 "Give plane or current true, not both: current names the plane itself."
             }
             Self::ReadForm => {
-                "Give since only with form changed, always with it, and mark only with form set or changed; give form absorbed or tiles only on a world made with tiles, form tail only on one whose tiles keep a tail, each without from, to, since, mark, bits or format (tail also without plane or current), and cursor only with them."
+                "Give since only with form changed, always with it, and mark only with form set or changed; give form absorbed or tiles only on a world made with tiles, form tail or classes only on one whose tiles keep a tail, each without from, to, since, mark, bits or format (tail and classes also without plane or current), cursor only with them, and want only with form classes."
             }
             Self::MarkUnknown => {
                 "Read with form set and mark true to take a new mark; marks are held in this server's memory only, so a save, an open, a restart and a rebuild after a lost device start without them."
@@ -674,6 +677,9 @@ impl Code {
             }
             Self::TilesTail => {
                 "Give tiles a tail of 1 to 64 frames (limits.tiles_tail_most), or leave it out for no ring; limit names 64."
+            }
+            Self::ClassesWant => {
+                "Give form classes want, a non-empty list of class names from dead, still, periodic, moving, wall and other (limits.tiles_classes)."
             }
         }
     }

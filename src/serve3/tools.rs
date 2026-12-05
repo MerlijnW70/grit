@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use crate::border::{Absorb, Box3, TAIL_MOST, TILE_LEAST, TILE_MOST, Tiles, TilesUnfit};
 use crate::branch::World;
+use crate::branch::classes::{self, Class, Classified, Hit};
 use crate::branch::read::{BITS, MARKS_HELD, Mark, Plane, SET_MOST};
 use crate::branch::survey::{self, Recorded, Surveyed};
 use crate::host::Host;
@@ -33,6 +34,8 @@ pub const TILES: &str = "grit_world_create with tiles {side: [tx, ty, tz], wall:
 pub const TILES_READ: &str = "grit_world_read with form tiles on a world made with tiles answers, for every tile and bit with a set cell on the plane read, [tile, bit, count, [x0, y0, z0], [x1, y1, z1], hash]: the cells with that bit set, their least and greatest tile-local corner, and the wrapping 32-bit sum of fmix32(dx | dy << 10 | dz << 20) over them, (dx, dy, dz) a cell's tile-local corner less [x0, y0, z0]. The device makes them, at most limits.tiles_read_window tiles a submission, and moves 32 bytes a tile and bit back, never a cell; ascending by tile then bit, at most limits.absorbed_entries a call and fewer when their text would pass limits.absorbed_bytes. Like every read it is not priced";
 
 pub const TILES_TAIL: &str = "grit_world_create with tiles {side, wall, tail: p}, p from 1 to limits.tiles_tail_most, keeps a ring of the last p frames on the device: after every frame the device writes the tiles read of every tile and bit on the current plane, the same eight words, into slot frame mod p, and the host reads nothing while stepping. grit_world_read with form tail answers, for tiles and bits from cursor on, [tile, bit, [[frame, count, [x0, y0, z0], [x1, y1, z1], hash], ...]] over the last min(p, frames run) frames, ascending by frame, leaving out a tile and bit whose count is 0 at every one of them, paged as tiles. A frame of such a world is priced with the tiles times 32 records it writes added to its cells";
+
+pub const TILES_CLASSES: &str = "grit_world_read with form classes and want, a non-empty list of dead, still, periodic, moving, wall and other, on a world whose tiles keep a tail, classifies every tile and bit on the device at the world's frame f from the ring and first_absorbed: wall when first_absorbed is set; else dead when the count at f is 0; else, for the least q from 1 to min(p - 1, frames run) whose frame f - q the ring holds with the count and hash of f, still when q is 1 and periodic with period q when the least corner did not move, moving with period q and [dx, dy, dz] the least corner at f less that at f - q when it did; else other. It answers [tile, bit, class, period, [dx, dy, dz], count] for every tile and bit of a wanted class from cursor on, ascending by tile then bit and paged as tiles, and totals, the tiles and bits of each class over the whole world. A device pass counts the hits of each window of entries, a prefix sum places them and a last pass writes them, so only the totals and the hits come back. A class is a candidate the host must confirm: two different patterns can share count and hash";
 
 pub const TALLY_READ: &str = "grit_world_read with form tally counts each asked bit over the box on the device in one pass and moves 960 bytes back, whatever the box, plane or bits. Like the dense read it is not priced: no budget is charged for it";
 
@@ -618,13 +621,13 @@ fn read_shown() -> Json {
             (
                 "from",
                 corner_shown(
-                    "the least corner, [x, y, z]; needed unless form is absorbed, tiles or tail",
+                    "the least corner, [x, y, z]; needed unless form is absorbed, tiles, tail or classes",
                 ),
             ),
             (
                 "to",
                 corner_shown(
-                    "the greatest corner, [x, y, z]; needed unless form is absorbed, tiles or tail",
+                    "the greatest corner, [x, y, z]; needed unless form is absorbed, tiles, tail or classes",
                 ),
             ),
             ("plane", read_plane_shown()),
@@ -634,10 +637,11 @@ fn read_shown() -> Json {
                 with(
                     choice(
                         &format!(
-                            "dense: every cell's word, at most {READ_MOST} cells; set: only the cells whose word is not 0, as [x, y, z, word]; changed: only the cells whose word differs from the mark since names, the same way; tally: for each bit bits names, the count of cells with that bit set and the least and greatest corner of those cells; page: every cell's word as one page in data, base64 of little-endian words, at most {PAGE_WORDS} words; absorbed: on a world made with tiles, the set first_absorbed entries as [tile, bit, frame], ascending by tile then bit, at most {ABSORBED_MOST} a call and fewer when their text would pass {ABSORBED_BYTES} bytes, without from and to; tiles: on a world made with tiles, for every tile and bit with a set cell, [tile, bit, count, [x0, y0, z0], [x1, y1, z1], hash] made on the device, ascending by tile then bit and paged as absorbed, without from and to; tail: on a world whose tiles keep a tail, for every tile and bit with a set cell at one of the last frames the ring holds, [tile, bit, [[frame, count, [x0, y0, z0], [x1, y1, z1], hash], ...]] ascending by frame, paged as tiles, without from, to, plane and current. A set, changed or tally box may be any size; at most {SET_MOST} cells are listed. dense if left out"
+                            "dense: every cell's word, at most {READ_MOST} cells; set: only the cells whose word is not 0, as [x, y, z, word]; changed: only the cells whose word differs from the mark since names, the same way; tally: for each bit bits names, the count of cells with that bit set and the least and greatest corner of those cells; page: every cell's word as one page in data, base64 of little-endian words, at most {PAGE_WORDS} words; absorbed: on a world made with tiles, the set first_absorbed entries as [tile, bit, frame], ascending by tile then bit, at most {ABSORBED_MOST} a call and fewer when their text would pass {ABSORBED_BYTES} bytes, without from and to; tiles: on a world made with tiles, for every tile and bit with a set cell, [tile, bit, count, [x0, y0, z0], [x1, y1, z1], hash] made on the device, ascending by tile then bit and paged as absorbed, without from and to; tail: on a world whose tiles keep a tail, for every tile and bit with a set cell at one of the last frames the ring holds, [tile, bit, [[frame, count, [x0, y0, z0], [x1, y1, z1], hash], ...]] ascending by frame, paged as tiles, without from, to, plane and current; classes: on a world whose tiles keep a tail, every tile and bit classified on the device as limits.tiles_classes says, answering [tile, bit, class, period, [dx, dy, dz], count] for those of a class want names and totals of every class, paged as tiles, without from, to, plane and current. A set, changed or tally box may be any size; at most {SET_MOST} cells are listed. dense if left out"
                         ),
                         &[
-                            "dense", "set", "changed", "tally", "page", "absorbed", "tiles", "tail",
+                            "dense", "set", "changed", "tally", "page", "absorbed", "tiles",
+                            "tail", "classes",
                         ],
                     ),
                     vec![("default", text("dense"))],
@@ -675,9 +679,19 @@ fn read_shown() -> Json {
             (
                 "cursor",
                 whole(
-                    "for form absorbed, tiles or tail: the entry the answer starts at, tile times 32 plus bit; 0 if left out. An answer that stops before the last entry names the entry to ask for next as next",
+                    "for form absorbed, tiles, tail or classes: the entry the answer starts at, tile times 32 plus bit; 0 if left out. An answer that stops before the last entry names the entry to ask for next as next",
                     0,
                     i64::from(u32::MAX),
+                ),
+            ),
+            (
+                "want",
+                with(
+                    property(
+                        "array",
+                        "for form classes, and needed with it: the classes to list, a non-empty list of dead, still, periodic, moving, wall and other; an empty list or another name is refused as classes_want",
+                    ),
+                    vec![("items", map(vec![("type", text("string"))]))],
                 ),
             ),
         ],
@@ -689,7 +703,12 @@ fn read_shown() -> Json {
                 .map(|(key, one)| match key.as_str() {
                     "inputSchema" => (
                         key,
-                        needed_unless(one, "form", &["absorbed", "tiles", "tail"], &["from", "to"]),
+                        needed_unless(
+                            one,
+                            "form",
+                            &["absorbed", "tiles", "tail", "classes"],
+                            &["from", "to"],
+                        ),
                     ),
                     _ => (key, one),
                 })
@@ -1088,9 +1107,12 @@ fn created(server: &mut Server<'_>, held: &Json) -> Result<Json, Failed> {
         Some(tiles) => (
             Some(usize::try_from(tiles.entries(made.size))?),
             Some(survey::words_for(tiles, made.size)),
-            tiles
-                .tail()
-                .map(|_| survey::tail_words_for(tiles, made.size)),
+            tiles.tail().map(|_| {
+                [
+                    survey::tail_words_for(tiles, made.size),
+                    classes::words_for(tiles, made.size),
+                ]
+            }),
         ),
         None => (None, None, None),
     };
@@ -1099,7 +1121,7 @@ fn created(server: &mut Server<'_>, held: &Json) -> Result<Json, Failed> {
         .copied()
         .chain(entries)
         .chain(records)
-        .chain(ring)
+        .chain(ring.into_iter().flatten())
         .collect();
     let bytes = admitted(server, host, &held_words, "the world")?;
     server.fits(Work::build(sparse), bytes, "building the world")?;
@@ -2144,7 +2166,15 @@ fn read(server: &mut Server<'_>, held: &Json) -> Result<Json, Failed> {
     let absorbed = form == "absorbed";
     let tiled = form == "tiles";
     let tailed = form == "tail";
-    if !absorbed && !tiled && !tailed {
+    let classed = form == "classes";
+    if !classed && held.get("want").is_some() {
+        return Err(refused(
+            Code::ReadForm,
+            "$.want",
+            "want is for form classes".to_owned(),
+        ));
+    }
+    if !absorbed && !tiled && !tailed && !classed {
         for key in ["from", "to"] {
             if held.get(key).is_none() {
                 return Err(refused(
@@ -2158,7 +2188,7 @@ fn read(server: &mut Server<'_>, held: &Json) -> Result<Json, Failed> {
             return Err(refused(
                 Code::ReadForm,
                 "$.cursor",
-                "cursor is for form absorbed, tiles or tail".to_owned(),
+                "cursor is for form absorbed, tiles, tail or classes".to_owned(),
             ));
         }
     }
@@ -2173,6 +2203,9 @@ fn read(server: &mut Server<'_>, held: &Json) -> Result<Json, Failed> {
     }
     if tailed {
         return tail_read(live, held, number, now);
+    }
+    if classed {
+        return classes_read(live, held, number, now);
     }
     let size = live.world.size();
     let from = corner(held, "from")?;
@@ -2517,6 +2550,166 @@ fn tail_read(live: &mut Live<'_>, held: &Json, number: u32, now: u32) -> Result<
         answer.push(("next", number_of(next)));
     }
     Ok(map(answer))
+}
+
+/// The classes `want` names, in the order given; refused as `classes_want`
+/// when it is missing, not a list, empty, or names an unknown class.
+fn wanted_classes(held: &Json) -> Result<Vec<Class>, Failed> {
+    let names = CLASS_NAMES.join(", ");
+    let Some(list) = held.get("want").and_then(Json::list) else {
+        return Err(refused(
+            Code::ClassesWant,
+            "$.want",
+            format!("form classes needs want, a non-empty list of class names from {names}"),
+        ));
+    };
+    if list.is_empty() {
+        return Err(refused(
+            Code::ClassesWant,
+            "$.want",
+            format!("want is empty; name at least one class from {names}"),
+        ));
+    }
+    let mut want = Vec::with_capacity(list.len());
+    for (at, one) in list.iter().enumerate() {
+        let class = one.text().and_then(Class::named).ok_or_else(|| {
+            refused(
+                Code::ClassesWant,
+                &format!("$.want[{at}]"),
+                format!(
+                    "{} is not a class; the classes are {names}",
+                    crate::wire::written(one)
+                ),
+            )
+        })?;
+        want.push(class);
+    }
+    Ok(want)
+}
+
+const CLASS_NAMES: [&str; 6] = [
+    Class::Dead.name(),
+    Class::Still.name(),
+    Class::Periodic.name(),
+    Class::Moving.name(),
+    Class::Wall.name(),
+    Class::Other.name(),
+];
+
+fn classes_read(live: &mut Live<'_>, held: &Json, number: u32, now: u32) -> Result<Json, Failed> {
+    for key in [
+        "from", "to", "since", "mark", "bits", "format", "plane", "current",
+    ] {
+        if held.get(key).is_some() {
+            return Err(refused(
+                Code::ReadForm,
+                &format!("$.{key}"),
+                format!(
+                    "{key} is not for form classes, which classifies every tile of the world from its ring"
+                ),
+            ));
+        }
+    }
+    let Some(tiles) = live.world.tiles() else {
+        return Err(refused(
+            Code::ReadForm,
+            "$.form",
+            "form classes reads a world made with tiles, and this world has none".to_owned(),
+        ));
+    };
+    let Some(slots) = tiles.tail() else {
+        return Err(refused(
+            Code::ReadForm,
+            "$.form",
+            "form classes reads a world whose tiles keep a tail, and this world's tiles keep none"
+                .to_owned(),
+        ));
+    };
+    let want = wanted_classes(held)?;
+    let size = live.world.size();
+    let entries = usize::try_from(tiles.entries(size))?;
+    let cursor = match held.get("cursor") {
+        Some(_) => int(held, "cursor")? as usize,
+        None => 0,
+    };
+    if cursor > entries {
+        return Err(limited(
+            Code::Outside,
+            "$.cursor",
+            format!("entry {cursor} is past the {entries} entries of this world"),
+            number_of(entries),
+        ));
+    }
+    let Classified {
+        totals,
+        found,
+        hits,
+    } = live.world.tile_classes(&want, cursor as u64)?;
+    let page = ABSORBED_MOST.min(classes::HITS_MOST as usize - 1);
+    let mut listed = Vec::new();
+    let mut bytes = 0_usize;
+    let mut next = None;
+    for hit in &hits {
+        let shown = class_entry(hit)?;
+        let length = crate::wire::written(&shown).len() + 1;
+        if listed.len() == page || bytes + length > ABSORBED_BYTES {
+            next = Some(usize::try_from(hit.entry)?);
+            break;
+        }
+        bytes += length;
+        listed.push(shown);
+    }
+    if next.is_none()
+        && found > hits.len() as u64
+        && let Some(last) = hits.last()
+    {
+        next = Some(usize::try_from(last.entry)? + 1);
+    }
+    let mut wanted_total = 0_u64;
+    let mut named = Vec::new();
+    let mut counts = Vec::new();
+    for (class, total) in Class::ALL.into_iter().zip(totals) {
+        counts.push((class.name(), Json::Int(i64::try_from(total)?)));
+        if want.contains(&class) {
+            wanted_total += total;
+        }
+    }
+    for class in &want {
+        named.push(text(class.name()));
+    }
+    let mut answer = vec![
+        ("world", counted(number)),
+        ("frame", counted(now)),
+        ("form", text("classes")),
+        ("tail", counted(slots)),
+        ("want", Json::List(named)),
+        ("tiles", tiles_answered(tiles, size)?),
+        ("totals", map(counts)),
+        ("listed", Json::Int(i64::try_from(wanted_total)?)),
+        ("cursor", number_of(cursor)),
+        ("entries", Json::List(listed)),
+    ];
+    if let Some(next) = next {
+        answer.push(("next", number_of(next)));
+    }
+    Ok(map(answer))
+}
+
+fn class_entry(hit: &Hit) -> Result<Json, Failed> {
+    let bits = u64::from(BITS);
+    Ok(Json::List(vec![
+        Json::Int(i64::try_from(hit.entry / bits)?),
+        Json::Int(i64::try_from(hit.entry % bits)?),
+        text(hit.class.name()),
+        counted(hit.period),
+        Json::List(
+            hit.moved
+                .iter()
+                .map(|&one| Json::Int(i64::from(one)))
+                .collect(),
+        ),
+        counted(hit.count),
+    ]))
 }
 
 fn tail_entry(entry: usize, offset: usize, recorded: &[Recorded]) -> Json {
@@ -3048,6 +3241,7 @@ pub fn describe(status: &Status) -> Json {
                 ("tiles_read_window", number(survey::WINDOW_TILES)),
                 ("tiles_tail", text(TILES_TAIL)),
                 ("tiles_tail_most", number(TAIL_MOST)),
+                ("tiles_classes", text(TILES_CLASSES)),
                 ("absorbed_entries", number(ABSORBED_MOST)),
                 ("absorbed_bytes", number(ABSORBED_BYTES)),
                 ("write_cells", number(READ_MOST)),

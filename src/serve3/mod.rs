@@ -2259,6 +2259,7 @@ fn world_bytes(_: &Host, live: &Live<'_>) -> u64 {
     let entries = live.world.absorbed_words();
     let records = live.world.survey_words();
     let ring = live.world.tail_words();
+    let classes = live.world.classes_words();
     let held_words: Vec<usize> = live
         .world
         .sizes()
@@ -2267,6 +2268,7 @@ fn world_bytes(_: &Host, live: &Live<'_>) -> u64 {
         .chain((entries > 0).then_some(entries))
         .chain((records > 0).then_some(records))
         .chain((ring > 0).then_some(ring))
+        .chain((classes > 0).then_some(classes))
         .collect();
     budget::world_cost(&held_words)
 }

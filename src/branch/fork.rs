@@ -57,7 +57,7 @@ impl<'host> World<'host> {
                 &bound_of(
                     &self.scanner,
                     &self.sizes,
-                    (self.absorbed, self.survey, self.tail),
+                    (self.absorbed, self.survey, self.tail, self.classes),
                 ),
                 &modules,
             )
@@ -92,6 +92,7 @@ impl<'host> World<'host> {
             absorbed: self.absorbed,
             survey: self.survey,
             tail: self.tail,
+            classes: self.classes,
         })
     }
 

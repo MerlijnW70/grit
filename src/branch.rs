@@ -1,4 +1,5 @@
 pub mod back;
+pub mod classes;
 pub mod clear;
 pub mod fork;
 pub mod format;
@@ -451,6 +452,7 @@ pub struct World<'host> {
     absorbed: Option<Absorbed>,
     survey: Option<survey::Survey>,
     tail: Option<survey::Tail>,
+    classes: Option<classes::Classes>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,10 +513,11 @@ fn absorbing(
 fn bound_of(
     scanner: &read::Scanner,
     sizes: &[usize],
-    (absorbed, survey, tail): (
+    (absorbed, survey, tail, classes): (
         Option<Absorbed>,
         Option<survey::Survey>,
         Option<survey::Tail>,
+        Option<classes::Classes>,
     ),
 ) -> Vec<usize> {
     let mut bound = scanner.bound(sizes);
@@ -527,6 +530,9 @@ fn bound_of(
     }
     if let Some(tail) = tail {
         bound.push(tail.words());
+    }
+    if let Some(classes) = classes {
+        bound.push(classes.words());
     }
     bound
 }
@@ -749,6 +755,7 @@ impl<'host> World<'host> {
             admitted.push(survey::words_for(tiles, size));
             if tiles.tail().is_some() {
                 admitted.push(survey::tail_words_for(tiles, size));
+                admitted.push(classes::words_for(tiles, size));
             }
         }
         host.limits()
@@ -836,10 +843,29 @@ impl<'host> World<'host> {
             }
             _ => None,
         };
+        let classes = match (tail, absorbed) {
+            (Some(tail), Some(absorbed)) => {
+                let (classes, modules) = classes::classifier(
+                    plan.subgroup,
+                    (tail.binding + 1, passes.len()),
+                    absorbed.binding,
+                    tail,
+                )?;
+                for module in modules {
+                    passes.push(module);
+                    stages.push(vec![Groups::Fixed(0)]);
+                    if let Some(held) = back.as_mut() {
+                        held.push(vec![Groups::Fixed(0)]);
+                    }
+                }
+                Some(classes)
+            }
+            _ => None,
+        };
         let modules: Vec<&[u32]> = passes.iter().map(Vec::as_slice).collect();
         let mut live = host
             .resident(
-                &bound_of(&scanner, &sizes, (absorbed, survey, tail)),
+                &bound_of(&scanner, &sizes, (absorbed, survey, tail, classes)),
                 &modules,
             )
             .map_err(built_from(&rule))?;
@@ -870,6 +896,7 @@ impl<'host> World<'host> {
             absorbed,
             survey,
             tail,
+            classes,
         })
     }
 
