@@ -24,11 +24,11 @@ pub const RECORDED: [(&str, &str); 5] = [
     ),
     (
         "tools-list",
-        "c6705087bfc56eb20cb0c673991ce72e286a11ca2861c31e106e9b96f7dd258d",
+        "c5281d9fc5c23ab3f0341a4691cdda0c761b9259a69bd8c2c0926703d999988a",
     ),
     (
         "describe",
-        "68455e11067cbfc00a9fb30d52d7e7f100ceae73cdeaf55a0d2f5284e9d76f4b",
+        "25cc152c7d9efbcb3c0ae2eaa8584acdcf5f1054a13bbff5552af06d99d3bd7f",
     ),
 ];
 
