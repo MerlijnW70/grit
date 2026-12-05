@@ -326,6 +326,7 @@ struct Read {
     frame: u32,
     totals: BTreeMap<String, u64>,
     listed: u64,
+    excluded: u64,
     entries: BTreeMap<u64, Judged>,
     calls: usize,
 }
@@ -338,19 +339,33 @@ fn classes_read(
     (shape, want): (Shape, &[&str]),
     start: u64,
 ) -> Read {
+    filtered_read(server, world, (shape, want), start, None)
+}
+
+fn filtered_read(
+    server: &mut Server<'_>,
+    world: i64,
+    (shape, want): (Shape, &[&str]),
+    start: u64,
+    exclude: Option<&[u32]>,
+) -> Read {
+    let filter = exclude.map_or_else(String::new, |counts| {
+        let shown: Vec<String> = counts.iter().map(ToString::to_string).collect();
+        format!(",\"exclude_counts\":[{}]", shown.join(","))
+    });
     let named: Vec<String> = want.iter().map(|one| format!("\"{one}\"")).collect();
     let want_json = format!("[{}]", named.join(","));
     let mut entries = BTreeMap::new();
     let mut cursor = start;
     let mut last: Option<u64> = None;
     let mut calls = 0;
-    let mut seen: Option<(u32, BTreeMap<String, u64>, u64)> = None;
+    let mut seen: Option<(u32, BTreeMap<String, u64>, u64, u64)> = None;
     loop {
         let got = ok(
             server,
             "grit_world_read",
             &format!(
-                "{{\"world\":{world},\"form\":\"classes\",\"want\":{want_json},\"cursor\":{cursor}}}"
+                "{{\"world\":{world},\"form\":\"classes\",\"want\":{want_json},\"cursor\":{cursor}{filter}}}"
             ),
         );
         calls += 1;
@@ -378,11 +393,12 @@ fn classes_read(
             "the totals do not cover every entry"
         );
         let listed = u64::try_from(int_at(&got, "listed")).unwrap();
-        let now = (frame, totals.clone(), listed);
+        let excluded = u64::try_from(int_at(&got, "excluded")).unwrap();
+        let now = (frame, totals.clone(), listed, excluded);
         assert_eq!(
             seen.get_or_insert_with(|| now.clone()),
             &now,
-            "the frame, totals or listed moved between pages"
+            "the frame, totals, listed or excluded moved between pages"
         );
         let page = got.get("entries").and_then(Json::list).unwrap();
         assert!(page.len() <= tools::ABSORBED_MOST);
@@ -400,6 +416,11 @@ fn classes_read(
             last = Some(index);
             let class = entry[2].text().unwrap().to_owned();
             assert!(want.contains(&class.as_str()), "{class} was not wanted");
+            assert!(
+                exclude.is_none_or(|counts| !counts.contains(&word(&entry[5]))),
+                "{index} has a count left out: {}",
+                shown(&Json::List(entry.to_vec()))
+            );
             let moved = entry[4].list().unwrap();
             assert_eq!(moved.len(), 3);
             let judged = Judged {
@@ -417,11 +438,17 @@ fn classes_read(
                 cursor = next;
             }
             None => {
-                let (frame, totals, listed) = seen.unwrap();
+                let (frame, totals, listed, excluded) = seen.unwrap();
+                assert_eq!(
+                    listed + excluded,
+                    want.iter().map(|class| totals[*class]).sum::<u64>(),
+                    "listed and excluded do not cover the wanted entries"
+                );
                 return Read {
                     frame,
                     totals,
                     listed,
+                    excluded,
                     entries,
                     calls,
                 };
@@ -848,5 +875,217 @@ fn t3_many_tiles_page_and_share_windows() {
         shape
             .entries()
             .div_ceil(u64::from(grit::branch::classes::WINDOWS_MOST))
+    );
+}
+
+fn without(entries: &BTreeMap<u64, Judged>, counts: &[u32]) -> BTreeMap<u64, Judged> {
+    entries
+        .iter()
+        .filter(|(_, judged)| !counts.contains(&judged.count))
+        .map(|(entry, judged)| (*entry, judged.clone()))
+        .collect()
+}
+
+#[test]
+fn t4_counts_left_out_on_the_device() {
+    let Some(host) = device("survey_classes t4") else {
+        return;
+    };
+    let mut server = Server::new(Some(&host));
+    let law = quoted(&served::learned(&mut server, &rule(), true, &tables()));
+    let shape = Shape {
+        size: [64, 64, 32],
+        side: [16, 32, 16],
+        wall: 1,
+        tail: TAIL,
+    };
+    let world = server_world(&mut server, &law, (shape, Some(shape.tail)), false);
+    served::write(&mut server, world, 0, &starts(shape, 0xc1a5, &KNOWN));
+    step(&mut server, world, FRAMES);
+    let plain = classes_read(&mut server, world, (shape, &["moving"]), 0);
+    assert_eq!(plain.excluded, 0);
+    let ship = plain.entries[&(KNOWN[0].tile * 32 + u64::from(KNOWN[0].bit))].clone();
+    assert_eq!(
+        (ship.class.as_str(), ship.count),
+        ("moving", 12),
+        "{ship:?}"
+    );
+    let twelve = plain
+        .entries
+        .values()
+        .filter(|judged| judged.count == 12)
+        .count() as u64;
+    let filtered = filtered_read(&mut server, world, (shape, &["moving"]), 0, Some(&[12]));
+    assert_eq!(filtered.frame, plain.frame);
+    assert!(filtered.entries.values().all(|judged| judged.count != 12));
+    assert_eq!(filtered.excluded, twelve);
+    assert_eq!(filtered.totals, plain.totals);
+    assert_eq!(filtered.listed, plain.listed - twelve);
+    assert_eq!(filtered.entries, without(&plain.entries, &[12]));
+    let present: BTreeSet<u32> = plain.entries.values().map(|judged| judged.count).collect();
+    let absent = (1..).find(|count| !present.contains(count)).unwrap();
+    for counts in [vec![absent], vec![absent, u32::MAX]] {
+        let missed = filtered_read(&mut server, world, (shape, &["moving"]), 0, Some(&counts));
+        assert_eq!(missed.entries, plain.entries, "{counts:?}");
+        assert_eq!(missed.excluded, 0, "{counts:?}");
+        assert_eq!(missed.listed, plain.listed, "{counts:?}");
+        assert_eq!(missed.totals, plain.totals, "{counts:?}");
+    }
+    let every: Vec<u32> = present.iter().copied().collect();
+    assert!(every.len() <= 64, "{} moving counts", every.len());
+    let all = ok(
+        &mut server,
+        "grit_world_read",
+        &format!(
+            "{{\"world\":{world},\"form\":\"classes\",\"want\":[\"moving\"],\"exclude_counts\":{}}}",
+            shown(&Json::List(
+                every.iter().map(|one| Json::Int(i64::from(*one))).collect()
+            ))
+        ),
+    );
+    assert!(all.get("entries").and_then(Json::list).unwrap().is_empty());
+    assert_eq!(
+        int_at(&all, "excluded"),
+        i64::try_from(plain.listed).unwrap()
+    );
+    assert_eq!(int_at(&all, "listed"), 0);
+    assert!(all.get("next").is_none(), "{}", shown(&all));
+    let dead = ok(
+        &mut server,
+        "grit_world_read",
+        &format!(
+            "{{\"world\":{world},\"form\":\"classes\",\"want\":[\"dead\"],\"exclude_counts\":[0]}}"
+        ),
+    );
+    assert!(dead.get("entries").and_then(Json::list).unwrap().is_empty());
+    assert_eq!(
+        int_at(&dead, "excluded"),
+        i64::try_from(plain.totals["dead"]).unwrap()
+    );
+    assert!(plain.totals["dead"] > 0);
+    assert!(dead.get("next").is_none(), "{}", shown(&dead));
+    println!(
+        "t4: after {FRAMES} frames, {} moving entries, {twelve} of count 12 left out on the device with exclude_counts [12]; filters matching nothing list all {} again; all {} moving counts left out lists none; {} dead entries left out with [0]",
+        plain.listed,
+        plain.listed,
+        every.len(),
+        plain.totals["dead"]
+    );
+}
+
+#[test]
+fn t5_pages_with_a_filter_hold_the_same_entries() {
+    let Some(host) = device("survey_classes t5") else {
+        return;
+    };
+    let mut server = Server::new(Some(&host));
+    let law = quoted(&served::learned(&mut server, &rule(), true, &tables()));
+    let shape = Shape {
+        size: [128, 128, 128],
+        side: [8, 8, 8],
+        wall: 1,
+        tail: 4,
+    };
+    let world = server_world(&mut server, &law, (shape, Some(shape.tail)), false);
+    served::write(&mut server, world, 0, &starts(shape, 0xc1a7, &[]));
+    step(&mut server, world, 7);
+    let plain = classes_read(&mut server, world, (shape, &CLASSES), 0);
+    let counts = [0, 3];
+    let filtered = filtered_read(&mut server, world, (shape, &CLASSES), 0, Some(&counts));
+    assert!(filtered.calls > 1, "{} pages", filtered.calls);
+    let want = without(&plain.entries, &counts);
+    assert_eq!(filtered.entries, want);
+    assert_eq!(filtered.totals, plain.totals);
+    assert_eq!(
+        filtered.excluded,
+        shape.entries() - want.len() as u64,
+        "excluded"
+    );
+    let keys: Vec<u64> = want.keys().copied().collect();
+    let middle = keys[keys.len() / 2];
+    let later = filtered_read(&mut server, world, (shape, &CLASSES), middle, Some(&counts));
+    let rest: BTreeMap<u64, Judged> = want
+        .range(middle..)
+        .map(|(entry, judged)| (*entry, judged.clone()))
+        .collect();
+    assert_eq!(later.entries, rest);
+    println!(
+        "t5: {} entries, {} listed with exclude_counts {counts:?} over {} pages, the same as the unfiltered read of {} pages less the left out counts; {} excluded",
+        shape.entries(),
+        filtered.listed,
+        filtered.calls,
+        plain.calls,
+        filtered.excluded
+    );
+}
+
+#[test]
+fn t6_exclude_counts_misuse_is_refused() {
+    let Some(host) = device("survey_classes t6") else {
+        return;
+    };
+    let mut server = Server::new(Some(&host));
+    let law = quoted(&served::learned(&mut server, &rule(), true, &tables()));
+    let shape = Shape {
+        size: [32, 32, 16],
+        side: [16, 16, 8],
+        wall: 1,
+        tail: 3,
+    };
+    let tailed = server_world(&mut server, &law, (shape, Some(shape.tail)), false);
+    let many: Vec<String> = (0..65).map(|one: u32| one.to_string()).collect();
+    let many = format!("[{}]", many.join(","));
+    for (counts, field) in [
+        ("[]", "$.exclude_counts"),
+        (many.as_str(), "$.exclude_counts"),
+        ("[4,12,4]", "$.exclude_counts[2]"),
+        ("[-1]", "$.exclude_counts[0]"),
+        ("[12,4294967296]", "$.exclude_counts[1]"),
+    ] {
+        let why = no(
+            &mut server,
+            "grit_world_read",
+            &format!(
+                "{{\"world\":{tailed},\"form\":\"classes\",\"want\":[\"moving\"],\"exclude_counts\":{counts}}}"
+            ),
+        );
+        assert_eq!(text_at(&why, "code"), "classes_exclude", "{}", shown(&why));
+        assert_eq!(text_at(&why, "field"), field, "{counts}");
+    }
+    let most: Vec<String> = (0..64).map(|one: u32| one.to_string()).collect();
+    ok(
+        &mut server,
+        "grit_world_read",
+        &format!(
+            "{{\"world\":{tailed},\"form\":\"classes\",\"want\":[\"moving\"],\"exclude_counts\":[{},4294967295]}}",
+            most[1..].join(",")
+        ),
+    );
+    for form in ["tiles", "tail", "absorbed"] {
+        let why = no(
+            &mut server,
+            "grit_world_read",
+            &format!("{{\"world\":{tailed},\"form\":\"{form}\",\"exclude_counts\":[12]}}"),
+        );
+        assert_eq!(text_at(&why, "code"), "read_form", "{}", shown(&why));
+        assert_eq!(text_at(&why, "field"), "$.exclude_counts");
+    }
+    let boxed = no(
+        &mut server,
+        "grit_world_read",
+        &format!("{{\"world\":{tailed},\"from\":[0,0,0],\"to\":[1,1,1],\"exclude_counts\":[12]}}"),
+    );
+    assert_eq!(text_at(&boxed, "code"), "read_form", "{}", shown(&boxed));
+    assert_eq!(text_at(&boxed, "field"), "$.exclude_counts");
+    let described = ok(&mut server, "grit_describe", "{}");
+    let codes = shown(described.get("codes").unwrap());
+    for code in ["classes_exclude", "read_form"] {
+        assert!(
+            codes.contains(&format!("\"{code}\"")),
+            "describe lacks {code}"
+        );
+    }
+    println!(
+        "t6: exclude_counts empty, of 65 numbers, with a repeat, below 0 or past 4294967295 refused as classes_exclude; 64 numbers taken; with form tiles, tail, absorbed or dense as read_form"
     );
 }

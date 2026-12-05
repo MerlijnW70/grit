@@ -120,9 +120,10 @@ pub enum Code {
     TilesAbsorb,
     TilesTail,
     ClassesWant,
+    ClassesExclude,
 }
 
-pub const CODES: [Code; 116] = [
+pub const CODES: [Code; 117] = [
     Code::Parse,
     Code::LineTooLong,
     Code::InvalidRequest,
@@ -239,6 +240,7 @@ pub const CODES: [Code; 116] = [
     Code::TilesAbsorb,
     Code::TilesTail,
     Code::ClassesWant,
+    Code::ClassesExclude,
 ];
 
 impl Code {
@@ -361,6 +363,7 @@ impl Code {
             Self::TilesAbsorb => "tiles_absorb",
             Self::TilesTail => "tiles_tail",
             Self::ClassesWant => "classes_want",
+            Self::ClassesExclude => "classes_exclude",
         }
     }
 
@@ -680,6 +683,9 @@ impl Code {
             }
             Self::ClassesWant => {
                 "Give form classes want, a non-empty list of class names from dead, still, periodic, moving, wall and other (limits.tiles_classes)."
+            }
+            Self::ClassesExclude => {
+                "Give form classes exclude_counts as 1 to 64 distinct whole numbers from 0 to 4294967295, or leave it out to list every wanted entry (limits.tiles_classes)."
             }
         }
     }

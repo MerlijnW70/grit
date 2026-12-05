@@ -47,7 +47,12 @@ const WANT: u32 = 1;
 const CURSOR: u32 = 2;
 const FOUND: u32 = 3;
 const TOTALS: u32 = 4;
-const HEAD: u32 = 16;
+const EXCLUDED: u32 = 10;
+const EXCLUDING: u32 = 11;
+const BACK: u32 = 16;
+const EXCLUDE: u32 = 16;
+pub const EXCLUDE_MOST: u32 = 64;
+const HEAD: u32 = EXCLUDE + EXCLUDE_MOST;
 
 /// What the device decides an entry is, in the order the classes are
 /// listed.
@@ -118,6 +123,7 @@ pub struct Classified {
     pub totals: [u64; 6],
     /// The entries of a wanted class from the cursor on.
     pub found: u64,
+    pub excluded: u64,
     /// The first of them, at most [`HITS_MOST`], in entry order.
     pub hits: Vec<Hit>,
 }
@@ -365,14 +371,38 @@ where
     })
 }
 
-/// Whether `entry` is one of the world's, the entry to read at (0 past
-/// the last, so every load stays inside its binding), and whether it is
-/// of a wanted class from the cursor on.
-fn wanted(
-    kernel: &mut Kernel<U32>,
-    layout: &Layout,
-    entry: Id,
-) -> Result<(Id, Id, Judged, Id), LaneError> {
+struct Weighed {
+    real: Id,
+    judged: Judged,
+    hit: Id,
+    dropped: Id,
+}
+
+fn excluded(kernel: &mut Kernel<U32>, layout: &Layout, count: Id) -> Result<Id, LaneError> {
+    let mut base = con(kernel, 0)?;
+    let mut half = EXCLUDE_MOST / 2;
+    while half > 0 {
+        let first = con(kernel, EXCLUDE + half - 1)?;
+        let place = add(kernel, base, first)?;
+        let held = kernel.load_at(layout.binding, place)?;
+        let less = truth(kernel, op::U_LESS_THAN, held, count)?;
+        let step = con(kernel, half)?;
+        let zero = con(kernel, 0)?;
+        let step = pick(kernel, less, step, zero)?;
+        base = add(kernel, base, step)?;
+        half /= 2;
+    }
+    let first = con(kernel, EXCLUDE)?;
+    let place = add(kernel, base, first)?;
+    let held = kernel.load_at(layout.binding, place)?;
+    let equal = truth(kernel, op::I_EQUAL, held, count)?;
+    let on = head(kernel, layout.binding, EXCLUDING)?;
+    let zero = con(kernel, 0)?;
+    let on = truth(kernel, op::I_NOT_EQUAL, on, zero)?;
+    both(kernel, equal, on)
+}
+
+fn wanted(kernel: &mut Kernel<U32>, layout: &Layout, entry: Id) -> Result<Weighed, LaneError> {
     let entries = con(kernel, layout.entries)?;
     let real = truth(kernel, op::U_LESS_THAN, entry, entries)?;
     let zero = con(kernel, 0)?;
@@ -385,9 +415,18 @@ fn wanted(
     let early = truth(kernel, op::U_LESS_THAN, entry, cursor)?;
     let kind = kernel.module().type_bool()?;
     let late = kernel.module().unary(LOGICAL_NOT, kind, early)?;
-    let hit = both(kernel, real, late)?;
-    let hit = both(kernel, hit, picked)?;
-    Ok((real, at, judged, hit))
+    let chosen = both(kernel, real, picked)?;
+    let dropped = excluded(kernel, layout, judged.count)?;
+    let dropped = both(kernel, chosen, dropped)?;
+    let kept = kernel.module().unary(LOGICAL_NOT, kind, dropped)?;
+    let hit = both(kernel, chosen, late)?;
+    let hit = both(kernel, hit, kept)?;
+    Ok(Weighed {
+        real,
+        judged,
+        hit,
+        dropped,
+    })
 }
 
 const LOGICAL_NOT: u16 = 168;
@@ -402,7 +441,7 @@ fn count_module(layout: &Layout) -> Result<Vec<u32>, LaneError> {
         layout,
         |kernel, _| {
             let zero = con(kernel, 0)?;
-            Ok(vec![zero; Class::ALL.len() + 1])
+            Ok(vec![zero; Class::ALL.len() + 2])
         },
         |kernel, window, initial| {
             let uint = kernel.index_type();
@@ -414,7 +453,12 @@ fn count_module(layout: &Layout) -> Result<Vec<u32>, LaneError> {
                 &initial,
                 |kernel, held, counter| {
                     let entry = add(kernel, begin, counter)?;
-                    let (real, _, judged, hit) = wanted(kernel, layout, entry)?;
+                    let Weighed {
+                        real,
+                        judged,
+                        hit,
+                        dropped,
+                    } = wanted(kernel, layout, entry)?;
                     let one = con(kernel, 1)?;
                     let zero = con(kernel, 0)?;
                     let mut out = Vec::with_capacity(held.len());
@@ -430,10 +474,19 @@ fn count_module(layout: &Layout) -> Result<Vec<u32>, LaneError> {
                         .copied()
                         .ok_or(LaneError::BadCarry {
                             given: held.len(),
-                            wanted: Class::ALL.len() + 1,
+                            wanted: Class::ALL.len() + 2,
                         })?;
                     let step = pick(kernel, hit, one, zero)?;
                     out.push(add(kernel, found, step)?);
+                    let left =
+                        held.get(Class::ALL.len() + 1)
+                            .copied()
+                            .ok_or(LaneError::BadCarry {
+                                given: held.len(),
+                                wanted: Class::ALL.len() + 2,
+                            })?;
+                    let step = pick(kernel, dropped, one, zero)?;
+                    out.push(add(kernel, left, step)?);
                     Ok(out)
                 },
             )?;
@@ -446,8 +499,17 @@ fn count_module(layout: &Layout) -> Result<Vec<u32>, LaneError> {
                 .copied()
                 .ok_or(LaneError::BadCarry {
                     given: held.len(),
-                    wanted: Class::ALL.len() + 1,
+                    wanted: Class::ALL.len() + 2,
                 })?;
+            let left = held
+                .get(Class::ALL.len() + 1)
+                .copied()
+                .ok_or(LaneError::BadCarry {
+                    given: held.len(),
+                    wanted: Class::ALL.len() + 2,
+                })?;
+            let place = con(kernel, EXCLUDED)?;
+            atomic_at(kernel, op::ATOMIC_I_ADD, binding, place, left)?;
             let first = con(kernel, HEAD)?;
             let place = add(kernel, first, window)?;
             kernel.store_at(binding, place, found)
@@ -536,7 +598,7 @@ fn write_module(layout: &Layout) -> Result<Vec<u32>, LaneError> {
             })?;
             kernel.repeat_rolled(layout.run, uint, start, |kernel, place, counter| {
                 let entry = add(kernel, begin, counter)?;
-                let (_, _, judged, hit) = wanted(kernel, layout, entry)?;
+                let Weighed { judged, hit, .. } = wanted(kernel, layout, entry)?;
                 let held = con(kernel, layout.held)?;
                 let room = truth(kernel, op::U_LESS_THAN, place, held)?;
                 let written = both(kernel, hit, room)?;
@@ -625,7 +687,12 @@ impl World<'_> {
     /// The classes read at the world's frame: every tile and bit classified
     /// on the device, the totals of each class, and the tiles and bits of a
     /// class in `want` from entry `cursor` on, at most [`HITS_MOST`] of them.
-    pub fn tile_classes(&mut self, want: &[Class], cursor: u64) -> Result<Classified, Failed> {
+    pub fn tile_classes(
+        &mut self,
+        want: &[Class],
+        exclude: &[u32],
+        cursor: u64,
+    ) -> Result<Classified, Failed> {
         let (Some(tail), Some(classes)) = (self.tail, self.classes) else {
             return Err(Box::new(Refused::Malformed {
                 what: "the world's tiles have no tail, so it has no classes read".to_owned(),
@@ -634,6 +701,14 @@ impl World<'_> {
         if want.is_empty() {
             return Err(Box::new(Refused::Malformed {
                 what: "a classes read wants at least one class".to_owned(),
+            }));
+        }
+        if exclude.len() > EXCLUDE_MOST as usize {
+            return Err(Box::new(Refused::Malformed {
+                what: format!(
+                    "{} counts to leave out pass the {EXCLUDE_MOST} one classes read takes",
+                    exclude.len()
+                ),
             }));
         }
         let entries = u64::from(tail.tiles()) * u64::from(BITS);
@@ -665,6 +740,21 @@ impl World<'_> {
                 *slot = value;
             }
         }
+        let mut sorted = exclude.to_vec();
+        sorted.sort_unstable();
+        if let Some(&last) = sorted.last() {
+            if let Some(slot) = words.get_mut(EXCLUDING as usize) {
+                *slot = 1;
+            }
+            for (at, slot) in words
+                .iter_mut()
+                .skip(EXCLUDE as usize)
+                .take(EXCLUDE_MOST as usize)
+                .enumerate()
+            {
+                *slot = sorted.get(at).copied().unwrap_or(last);
+            }
+        }
         self.live.write(classes.binding, &words)?;
         let quiet = vec![Groups::Fixed(0); classes.pass];
         let rest = vec![Groups::Fixed(0); self.passes.len().saturating_sub(classes.pass + 3)];
@@ -677,10 +767,11 @@ impl World<'_> {
                 &rest,
             ],
             classes.binding,
-            HEAD as usize,
+            BACK as usize,
         )?;
         self.words_read = self.words_read.saturating_add(got.len() as u64);
         let found = got.get(FOUND as usize).copied().unwrap_or_default();
+        let excluded = got.get(EXCLUDED as usize).copied().unwrap_or_default();
         let mut totals = [0_u64; 6];
         for (slot, at) in totals.iter_mut().zip(TOTALS..) {
             *slot = u64::from(got.get(at as usize).copied().unwrap_or_default());
@@ -718,6 +809,7 @@ impl World<'_> {
         Ok(Classified {
             totals,
             found: u64::from(found),
+            excluded: u64::from(excluded),
             hits,
         })
     }

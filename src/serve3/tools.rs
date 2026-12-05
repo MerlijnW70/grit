@@ -35,7 +35,7 @@ pub const TILES_READ: &str = "grit_world_read with form tiles on a world made wi
 
 pub const TILES_TAIL: &str = "grit_world_create with tiles {side, wall, tail: p}, p from 1 to limits.tiles_tail_most, keeps a ring of the last p frames on the device: after every frame the device writes the tiles read of every tile and bit on the current plane, the same eight words, into slot frame mod p, and the host reads nothing while stepping. grit_world_read with form tail answers, for tiles and bits from cursor on, [tile, bit, [[frame, count, [x0, y0, z0], [x1, y1, z1], hash], ...]] over the last min(p, frames run) frames, ascending by frame, leaving out a tile and bit whose count is 0 at every one of them, paged as tiles. A frame of such a world is priced with the tiles times 32 records it writes added to its cells";
 
-pub const TILES_CLASSES: &str = "grit_world_read with form classes and want, a non-empty list of dead, still, periodic, moving, wall and other, on a world whose tiles keep a tail, classifies every tile and bit on the device at the world's frame f from the ring and first_absorbed: wall when first_absorbed is set; else dead when the count at f is 0; else, for the least q from 1 to min(p - 1, frames run) whose frame f - q the ring holds with the count and hash of f, still when q is 1 and periodic with period q when the least corner did not move, moving with period q and [dx, dy, dz] the least corner at f less that at f - q when it did; else other. It answers [tile, bit, class, period, [dx, dy, dz], count] for every tile and bit of a wanted class from cursor on, ascending by tile then bit and paged as tiles, and totals, the tiles and bits of each class over the whole world. A device pass counts the hits of each window of entries, a prefix sum places them and a last pass writes them, so only the totals and the hits come back. A class is a candidate the host must confirm: two different patterns can share count and hash";
+pub const TILES_CLASSES: &str = "grit_world_read with form classes and want, a non-empty list of dead, still, periodic, moving, wall and other, on a world whose tiles keep a tail, classifies every tile and bit on the device at the world's frame f from the ring and first_absorbed: wall when first_absorbed is set; else dead when the count at f is 0; else, for the least q from 1 to min(p - 1, frames run) whose frame f - q the ring holds with the count and hash of f, still when q is 1 and periodic with period q when the least corner did not move, moving with period q and [dx, dy, dz] the least corner at f less that at f - q when it did; else other. It answers [tile, bit, class, period, [dx, dy, dz], count] for every tile and bit of a wanted class from cursor on, ascending by tile then bit and paged as tiles, and totals, the tiles and bits of each class over the whole world. exclude_counts, 1 to 64 distinct whole numbers from 0 to 4294967295, leaves out on the device every wanted entry whose count it names: such an entry still counts in totals, never comes back, and is counted in excluded over the whole world; listed, the paging and next count only the entries listed. An empty list, more than 64, a repeated number or one out of range is refused as classes_exclude, and exclude_counts with another form as read_form. A device pass counts the hits of each window of entries, a prefix sum places them and a last pass writes them, so only the totals and the hits come back. A class is a candidate the host must confirm: two different patterns can share count and hash";
 
 pub const TALLY_READ: &str = "grit_world_read with form tally counts each asked bit over the box on the device in one pass and moves 960 bytes back, whatever the box, plane or bits. Like the dense read it is not priced: no budget is charged for it";
 
@@ -692,6 +692,13 @@ fn read_shown() -> Json {
                         "for form classes, and needed with it: the classes to list, a non-empty list of dead, still, periodic, moving, wall and other; an empty list or another name is refused as classes_want",
                     ),
                     vec![("items", map(vec![("type", text("string"))]))],
+                ),
+            ),
+            (
+                "exclude_counts",
+                property(
+                    "array",
+                    "for form classes: counts whose wanted entries are left out on the device, 1 to 64 distinct whole numbers from 0 to 4294967295; they still count in totals and are counted in excluded. An empty list, more than 64, a repeated number or one out of range is refused as classes_exclude, and the key with another form as read_form",
                 ),
             ),
         ],
@@ -2167,12 +2174,14 @@ fn read(server: &mut Server<'_>, held: &Json) -> Result<Json, Failed> {
     let tiled = form == "tiles";
     let tailed = form == "tail";
     let classed = form == "classes";
-    if !classed && held.get("want").is_some() {
-        return Err(refused(
-            Code::ReadForm,
-            "$.want",
-            "want is for form classes".to_owned(),
-        ));
+    for key in ["want", "exclude_counts"] {
+        if !classed && held.get(key).is_some() {
+            return Err(refused(
+                Code::ReadForm,
+                &format!("$.{key}"),
+                format!("{key} is for form classes"),
+            ));
+        }
     }
     if !absorbed && !tiled && !tailed && !classed {
         for key in ["from", "to"] {
@@ -2587,6 +2596,68 @@ fn wanted_classes(held: &Json) -> Result<Vec<Class>, Failed> {
     Ok(want)
 }
 
+fn excluded_counts(held: &Json) -> Result<Vec<u32>, Failed> {
+    let Some(given) = held.get("exclude_counts") else {
+        return Ok(Vec::new());
+    };
+    let most = classes::EXCLUDE_MOST as usize;
+    let Some(list) = given.list() else {
+        return Err(refused(
+            Code::ClassesExclude,
+            "$.exclude_counts",
+            format!(
+                "exclude_counts is {}, where it takes a list of 1 to {most} whole numbers",
+                crate::wire::written(given)
+            ),
+        ));
+    };
+    if list.is_empty() {
+        return Err(refused(
+            Code::ClassesExclude,
+            "$.exclude_counts",
+            format!("exclude_counts is empty; give 1 to {most} counts or leave it out"),
+        ));
+    }
+    if list.len() > most {
+        return Err(limited(
+            Code::ClassesExclude,
+            "$.exclude_counts",
+            format!(
+                "exclude_counts holds {} numbers, more than the {most} one read takes",
+                list.len()
+            ),
+            number_of(most),
+        ));
+    }
+    let mut counts = Vec::with_capacity(list.len());
+    for (at, one) in list.iter().enumerate() {
+        let field = format!("$.exclude_counts[{at}]");
+        let count = one
+            .int()
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| {
+                refused(
+                    Code::ClassesExclude,
+                    &field,
+                    format!(
+                        "{} is not a whole number from 0 to {}",
+                        crate::wire::written(one),
+                        u32::MAX
+                    ),
+                )
+            })?;
+        if counts.contains(&count) {
+            return Err(refused(
+                Code::ClassesExclude,
+                &field,
+                format!("count {count} is named twice"),
+            ));
+        }
+        counts.push(count);
+    }
+    Ok(counts)
+}
+
 const CLASS_NAMES: [&str; 6] = [
     Class::Dead.name(),
     Class::Still.name(),
@@ -2626,6 +2697,7 @@ fn classes_read(live: &mut Live<'_>, held: &Json, number: u32, now: u32) -> Resu
         ));
     };
     let want = wanted_classes(held)?;
+    let exclude = excluded_counts(held)?;
     let size = live.world.size();
     let entries = usize::try_from(tiles.entries(size))?;
     let cursor = match held.get("cursor") {
@@ -2643,8 +2715,9 @@ fn classes_read(live: &mut Live<'_>, held: &Json, number: u32, now: u32) -> Resu
     let Classified {
         totals,
         found,
+        excluded,
         hits,
-    } = live.world.tile_classes(&want, cursor as u64)?;
+    } = live.world.tile_classes(&want, &exclude, cursor as u64)?;
     let page = ABSORBED_MOST.min(classes::HITS_MOST as usize - 1);
     let mut listed = Vec::new();
     let mut bytes = 0_usize;
@@ -2685,7 +2758,11 @@ fn classes_read(live: &mut Live<'_>, held: &Json, number: u32, now: u32) -> Resu
         ("want", Json::List(named)),
         ("tiles", tiles_answered(tiles, size)?),
         ("totals", map(counts)),
-        ("listed", Json::Int(i64::try_from(wanted_total)?)),
+        (
+            "listed",
+            Json::Int(i64::try_from(wanted_total.saturating_sub(excluded))?),
+        ),
+        ("excluded", Json::Int(i64::try_from(excluded)?)),
         ("cursor", number_of(cursor)),
         ("entries", Json::List(listed)),
     ];
