@@ -30,7 +30,7 @@ Each section is a 4-byte ASCII tag, a `u64` count of payload words, then the pay
 | dense, law | `LAW `, `DENS`, `SUM ` |
 | sparse, law | `LAW `, `TABL`, `POOL`, `SUM ` |
 
-A world made with `absorb` has an `ABSB` section right after `RULE` or `LAW `; a world made with `tiles` has a `TILE` section there instead; a world with neither has none, so its file is as before. A file with both is `malformed`.
+A world made with `absorb` has an `ABSB` section right after `RULE` or `LAW `; a world made with `tiles` has a `TILE` section there instead; a world with neither has none, so its file is as before. A file with both is `malformed`. A world whose tiles keep a tail (`tiles` with `tail`) has a `TAIL` section right after `TILE`; tiles without a tail have none, so their file is as before. A `TAIL` section without a `TILE` section, out of place, with a tail outside 1 to 64, or with another word count is refused.
 
 | Tag | Payload words | Payload |
 |---|---|---|
@@ -41,6 +41,7 @@ A world made with `absorb` has an `ABSB` section right after `RULE` or `LAW `; a
 | `POOL` | k·held·c | plane by plane, each plane the held bricks' cells, held brick `h` at `h`·c |
 | `ABSB` | 3 | the cells the border absorbs on x, y and z: not all 0, and twice each less than its side |
 | `TILE` | 4 + 32·tiles | the tile sides on x, y and z, each a power of two of at least 8 that divides the world's side, then the wall, at least 1 and twice it less than every side; then `first_absorbed`, one word a tile and bit, tile by tile (x fastest, then y, then z), bit 0 first in each tile, `0xFFFFFFFF` for a bit no wall has zeroed |
+| `TAIL` | 1 + p·(1 + 256·tiles) | `p`, the frames the ring keeps, 1 to 64; then the ring as the device holds it: one stamp a slot, the frame whose records the slot holds (0 for a slot no frame has written), then the slots, slot `s` the records of frame `f` with `f mod p` = `s`: for every tile and bit, tile by tile and bit 0 first, the 8 words of the tiles read (count, least x, y and z, greatest x, y and z, hash) |
 | `SUM ` | 8 | 32 bytes: sha256 of every byte before the `SUM ` tag |
 
 `c` is the cells per brick, `bricks` is x·y·z / c, `held` the held bricks, `tiles` the world's cells over a tile's cells.

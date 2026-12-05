@@ -222,6 +222,36 @@ The device makes the numbers in one submission for at most 4096 tiles (`limits.t
 | `read_form` | `form` `tiles` on a world without tiles (at `$.form`); `from`, `to`, `since`, `mark`, `bits` or `format` with it | the field named |
 | `outside` | `cursor` past the tiles times 32 entries; `limit` is that number | `$.cursor` |
 
+### The tail: the tiles read of the last frames
+
+To tell a still life from an oscillator or a ship, the numbers of several recent frames are needed. `tiles` takes an optional `tail`, `{"side": [tx, ty, tz], "wall": w, "tail": p}` with `p` from 1 to 64 (`limits.tiles_tail_most`); without it nothing changes. A world made so keeps a ring of `p` slots on the device. At the end of every frame of a step, after the walls are zeroed, the device runs the three passes of the tiles read once more, over every tile, on the plane current at that frame (the first plane of `alternate` at an even frame, the second at an odd one, plane 0 of any other world), and writes the records of every tile and bit, the same eight words the `tiles` read makes, into slot `f mod p`, `f` being the frame, and `f` into the slot's stamp. The frame counter is the device's own, so the host reads nothing while stepping and a step of many frames stays one submission a batch.
+
+`grit_world_read` with `form` `tail` answers the ring as it stands, without stepping:
+
+| Field | Meaning |
+|---|---|
+| `cursor` (argument) | the entry the answer starts at, tile times 32 plus bit; 0 if left out |
+| `entries` | `[tile, bit, [[frame, count, [x0, y0, z0], [x1, y1, z1], hash], ...]]` of each tile and bit from `cursor` on with a set cell at one of the frames the ring holds, ascending by tile then bit, paged as the `tiles` read |
+| `frames` | the frames the ring holds, the last `min(p, frames run)`, ascending; each entry lists one record a frame, in this order |
+| `next` | when more entries follow: the entry to give as `cursor` for them |
+| `listed` | how many tiles and bits of the whole world have a set cell at one of those frames |
+| `tail` | `p` |
+| `tiles` | `side`, `wall`, `lattice` and `count` |
+
+A tile and bit whose count is 0 at every one of those frames is left out. At a frame where a listed tile and bit has no set cell, its record is the one no cell reached: count 0, least corner `[4294967295, 4294967295, 4294967295]`, greatest corner `[0, 0, 0]`, hash 0. Each record equals what a `tiles` read made at that frame answers (`tests/survey_tail.rs`). A slot counts as held when its stamp is not 0 and the world's frame less the stamp is under `p`, so a ring opened at an earlier frame, or one no frame has written, answers no frame it does not hold.
+
+```json
+{"world":0,"form":"tail"}
+```
+
+The ring takes 8 + p·(1 + 256·tiles) words on the device. A frame of a world with a tail adds the tiles times 32 records it writes to its price, as words written: a dense frame is priced as its cells plus its wall cells plus tiles times 32. The ring is journaled, saved (section `TAIL` of the world file, right after `TILE`, see [the world format](world-format.md)), opened, forked and restored with the world; `grit_world_restore` refuses `unlike` between worlds with another tail.
+
+| Code | When | `field` |
+|---|---|---|
+| `tiles_tail` | `tail` outside 1 to 64; `limit` is 64 | `$.tiles.tail` |
+| `read_form` | `form` `tail` on a world without tiles or whose tiles keep no tail (at `$.form`); `from`, `to`, `since`, `mark`, `bits`, `format`, `plane` or `current` with it | the field named |
+| `outside` | `cursor` past the tiles times 32 entries; `limit` is that number | `$.cursor` |
+
 ## Clearing bits of a box
 
 `grit_world_write` with `form` `clear` zeroes, on the device, the bits `bits` names (all 32 if left out) of every cell from `from` to `to`, corners included, on the planes `planes` names (every plane if left out; with `current` true the current plane). A box whose `from` is past its `to` on an axis wraps across the seam there. It wakes what changed, as a write does, and the answer names `cleared`, the words it changed.
