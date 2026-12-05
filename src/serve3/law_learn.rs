@@ -539,13 +539,10 @@ fn learn_shown() -> Json {
             ),
             (
                 "driven",
-                property(
-                    "object",
-                    &format!(
-                        "rule linear with steps or hidden: {}, one word list a law sub-step (the shots less one, times steps), on plane, one of reads (the first if left out); its cells are left out of the fit's residuals. Refused: driven_frames, driven_length, driven_written, outside, page_limit",
-                        super::driven::DRIVEN
-                    ),
-                ),
+                super::driven::schema(&format!(
+                    "rule linear with steps or hidden: {}, one word list a law sub-step (the shots less one, times steps), on plane, one of reads (the first if left out); its cells are left out of the fit's residuals. Refused: driven_frames, driven_length, driven_written, outside, page_limit",
+                    super::driven::DRIVEN
+                )),
             ),
         ],
         &[],

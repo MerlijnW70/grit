@@ -34,7 +34,7 @@ const RECORDED: [(&str, &str); 6] = [
     ),
     (
         "tools-list",
-        "74c0db9e5983f9b82c1fd0715d0b1e0a68a173268eac71e1bc8c8c7ca5076ec1",
+        "fb0db91a01b6ad73862e17bdfc5dae07ca97b0f66c862bcb03c37224d8579e28",
     ),
     (
         "describe",

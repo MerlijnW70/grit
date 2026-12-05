@@ -587,13 +587,10 @@ fn step_shown() -> Json {
             ),
             (
                 "driven",
-                property(
-                    "object",
-                    &format!(
-                        "{}; plane 0, or current true on an iterating law, if neither is given. Refused: driven_frames, driven_length, driven_written, outside, page_limit",
-                        driven::DRIVEN
-                    ),
-                ),
+                driven::schema(&format!(
+                    "{}; plane 0, or current true on an iterating law, if neither is given. Refused: driven_frames, driven_length, driven_written, outside, page_limit",
+                    driven::DRIVEN
+                )),
             ),
         ],
         &["world"],

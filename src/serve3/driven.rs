@@ -6,11 +6,93 @@ use crate::wire::{Json, counted};
 use super::Failed;
 use super::errors::{Code, Refusal};
 use super::page::{self, Format, Unpacked};
+use super::schema::{choice, object, property, whole, with, word};
 use super::tools::{int, ints, limited, refused, sized, unread};
 
 pub const DRIVEN: &str = "driven names cells of one plane and their words at each frame the call runs: plane, or current true for an iterating law's current plane at each frame; cells as [x, y, z] each named once, or every cell of the box from to to, x fastest; values, one word list a frame in the order of the cells, or data, one page of the cells of every frame in turn (format words or bits). Before each frame the engine writes that frame's words to those cells, as grit_world_write would, then steps the frame, so the law sees them as that frame's state; the cells times the frames are at most one page";
 
 pub const DRIVEN_STEP: &str = "before each frame that ran, that frame's words were written to the driven cells, priced and journaled as grit_world_write of those cells, and the frame then ran on its own; words counts the words written. After the step the plane driven at the last frame holds its words";
+
+/// The schema of a driven argument: a closed object of the fields
+/// `driven_of` reads, with `what` as its description.
+#[must_use]
+pub fn schema(what: &str) -> Json {
+    let corner = |what: &str| {
+        with(
+            property("array", what),
+            vec![
+                ("items", word()),
+                ("minItems", Json::Int(3)),
+                ("maxItems", Json::Int(3)),
+            ],
+        )
+    };
+    with(
+        object(
+            vec![
+                (
+                    "plane",
+                    whole(
+                        "the driven plane; leave current out",
+                        0,
+                        i64::from(crate::law::limits::CHANNELS - 1),
+                    ),
+                ),
+                (
+                    "current",
+                    property(
+                        "boolean",
+                        "true drives an iterating law's current plane at each frame; leave plane out",
+                    ),
+                ),
+                (
+                    "cells",
+                    with(
+                        property("array", "the driven cells, [x, y, z] each, each named once"),
+                        vec![("items", corner("a driven cell, [x, y, z]"))],
+                    ),
+                ),
+                (
+                    "from",
+                    corner("with to instead of cells: the box's first corner, [x, y, z]"),
+                ),
+                (
+                    "to",
+                    corner("with from instead of cells: the box's last corner, [x, y, z]"),
+                ),
+                (
+                    "values",
+                    with(
+                        property("array", "one word list a frame, in the order of the cells"),
+                        vec![(
+                            "items",
+                            with(
+                                property("array", "one frame's words"),
+                                vec![("items", word())],
+                            ),
+                        )],
+                    ),
+                ),
+                (
+                    "data",
+                    property(
+                        "string",
+                        "instead of values: one page of the cells of every frame in turn, base64",
+                    ),
+                ),
+                (
+                    "format",
+                    choice(
+                        "with data: bits or words; words if left out",
+                        &["bits", "words"],
+                    ),
+                ),
+            ],
+            &[],
+        ),
+        vec![("description", Json::Text(what.to_owned()))],
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {

@@ -400,13 +400,10 @@ fn check_shown() -> Json {
                             vec![
                                 (
                                     "driven",
-                                    property(
-                                        "object",
-                                        &format!(
-                                            "{}; the check's reads plane, or current, if neither is given. Its cells are left out of every target's scores. Refused: driven_frames, driven_length, driven_written, outside, page_limit",
-                                            driven::DRIVEN
-                                        ),
-                                    ),
+                                    driven::schema(&format!(
+                                        "{}; the check's reads plane, or current, if neither is given. Its cells are left out of every target's scores. Refused: driven_frames, driven_length, driven_written, outside, page_limit",
+                                        driven::DRIVEN
+                                    )),
                                 ),
                                 (
                                     "targets",
