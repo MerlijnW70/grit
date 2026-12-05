@@ -9,7 +9,7 @@ Grit (https://github.com/MerlijnW70/grit, branch `main` at commit 2c09b37) serve
 ## Requirements
 
 - The test above passes, unchanged.
-- `driven` gets one closed schema, shared by the three tools, naming the fields `src/serve3/driven.rs` reads: `plane`, `current`, `cells`, `from`, `to`, `values`, `data`, `format`. `docs/build/schema-closed-start.patch` is a start on this (it compiles; it fixes the first failure only) that you may use, change or drop.
+- `driven` gets one closed schema, shared by the three tools, naming the fields `src/serve3/driven.rs` reads: `plane`, `current`, `cells`, `from`, `to`, `values`, `data`, `format`. `docs/build/schema-closed-start.patch`, committed next to this spec (not present at the pinned commit; take it from the same commit as this spec, for example `git -C F:\grit show ddf4133:docs/build/schema-closed-start.patch`), is a start on this (it compiles; it fixes the first failure only) that you may use, change or drop.
 - Every further disagreement the test finds is fixed at its cause, and the commit message names it. A fix narrows a schema to what the tool accepts, or makes the tool accept what the schema says, never both at random. Behaviour of valid calls does not change.
 - The pinned tools-list and describe hashes in existing tests change to their new values, and the commit says why.
 - No quick fixes: no change to the test, no special cases for the test's argument sets, no loosening of the validator.
