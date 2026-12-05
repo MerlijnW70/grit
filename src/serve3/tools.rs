@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::border::{Absorb, Box3, TILE_LEAST, Tiles, TilesUnfit};
+use crate::border::{Absorb, Box3, TILE_LEAST, TILE_MOST, Tiles, TilesUnfit};
 use crate::branch::World;
 use crate::branch::read::{BITS, MARKS_HELD, Mark, Plane, SET_MOST};
+use crate::branch::survey::{self, Surveyed};
 use crate::host::Host;
 use crate::wire::{Json, counted, map, text};
 
@@ -28,6 +29,8 @@ pub const SET_READ: &str = "grit_world_read with form set or changed scans the b
 pub const ABSORBED_MOST: usize = 1 << 16;
 
 pub const TILES: &str = "grit_world_create with tiles {side: [tx, ty, tz], wall: w} cuts the world into tiles of that side, each a power of two of at least limits.tiles_side_least that divides the world's side; after every frame, on the device, it zeroes every plane of every cell within w cells of its tile's faces (2 w below every side), and before that lowers first_absorbed of the tile and bit of every set bit in such a cell to the frame; grit_world_read with form absorbed lists the entries that are set, at most limits.absorbed_entries a call";
+
+pub const TILES_READ: &str = "grit_world_read with form tiles on a world made with tiles answers, for every tile and bit with a set cell on the plane read, [tile, bit, count, [x0, y0, z0], [x1, y1, z1], hash]: the cells with that bit set, their least and greatest tile-local corner, and the wrapping 32-bit sum of fmix32(dx | dy << 10 | dz << 20) over them, (dx, dy, dz) a cell's tile-local corner less [x0, y0, z0]. The device makes them, at most limits.tiles_read_window tiles a submission, and moves 32 bytes a tile and bit back, never a cell; ascending by tile then bit, at most limits.absorbed_entries a call and fewer when their text would pass limits.absorbed_bytes. Like every read it is not priced";
 
 pub const TALLY_READ: &str = "grit_world_read with form tally counts each asked bit over the box on the device in one pass and moves 960 bytes back, whatever the box, plane or bits. Like the dense read it is not priced: no budget is charged for it";
 
@@ -607,16 +610,18 @@ fn read_shown() -> Json {
             ("world", world_number()),
             ("from", corner_shown("the least corner, [x, y, z]")),
             ("to", corner_shown("the greatest corner, [x, y, z]")),
-            ("plane", plane_shown()),
+            ("plane", read_plane_shown()),
             ("current", current_shown()),
             (
                 "form",
                 with(
                     choice(
                         &format!(
-                            "dense: every cell's word, at most {READ_MOST} cells; set: only the cells whose word is not 0, as [x, y, z, word]; changed: only the cells whose word differs from the mark since names, the same way; tally: for each bit bits names, the count of cells with that bit set and the least and greatest corner of those cells; page: every cell's word as one page in data, base64 of little-endian words, at most {PAGE_WORDS} words; absorbed: on a world made with tiles, the set first_absorbed entries as [tile, bit, frame], ascending by tile then bit, at most {ABSORBED_MOST} a call and fewer when their text would pass {ABSORBED_BYTES} bytes, without from and to. A set, changed or tally box may be any size; at most {SET_MOST} cells are listed. dense if left out"
+                            "dense: every cell's word, at most {READ_MOST} cells; set: only the cells whose word is not 0, as [x, y, z, word]; changed: only the cells whose word differs from the mark since names, the same way; tally: for each bit bits names, the count of cells with that bit set and the least and greatest corner of those cells; page: every cell's word as one page in data, base64 of little-endian words, at most {PAGE_WORDS} words; absorbed: on a world made with tiles, the set first_absorbed entries as [tile, bit, frame], ascending by tile then bit, at most {ABSORBED_MOST} a call and fewer when their text would pass {ABSORBED_BYTES} bytes, without from and to; tiles: on a world made with tiles, for every tile and bit with a set cell, [tile, bit, count, [x0, y0, z0], [x1, y1, z1], hash] made on the device, ascending by tile then bit and paged as absorbed, without from and to. A set, changed or tally box may be any size; at most {SET_MOST} cells are listed. dense if left out"
                         ),
-                        &["dense", "set", "changed", "tally", "page", "absorbed"],
+                        &[
+                            "dense", "set", "changed", "tally", "page", "absorbed", "tiles",
+                        ],
                     ),
                     vec![("default", text("dense"))],
                 ),
@@ -653,7 +658,7 @@ fn read_shown() -> Json {
             (
                 "cursor",
                 whole(
-                    "for form absorbed: the entry the answer starts at, tile times 32 plus bit; 0 if left out. An answer that stops before the last set entry names the entry to ask for next as next",
+                    "for form absorbed or tiles: the entry the answer starts at, tile times 32 plus bit; 0 if left out. An answer that stops before the last entry names the entry to ask for next as next",
                     0,
                     i64::from(u32::MAX),
                 ),
@@ -707,6 +712,14 @@ fn slice_shown() -> Json {
     )
 }
 
+fn read_plane_shown() -> Json {
+    whole(
+        "which plane of a law world's words, below its channels; 0 if left out, but for form tiles the current plane of a world made with alternate",
+        0,
+        i64::from(crate::law::limits::CHANNELS - 1),
+    )
+}
+
 fn plane_shown() -> Json {
     with(
         whole(
@@ -743,7 +756,10 @@ fn marking(held: &Json) -> bool {
 }
 
 fn plane_of(held: &Json, world: &World<'_>) -> Result<u32, Failed> {
-    let plane = int(held, "plane")?;
+    let plane = match held.get("plane") {
+        Some(_) => int(held, "plane")?,
+        None => 0,
+    };
     if current(held) {
         let Some(alternating) = world.current() else {
             return Err(refused(
@@ -1037,11 +1053,19 @@ fn created(server: &mut Server<'_>, held: &Json) -> Result<Json, Failed> {
         None => absorb_of(held, made.size)?,
     };
     pages_checked(held, rule_planes(rule.as_ref()), made.size)?;
-    let entries = match absorb.and_then(|absorb| absorb.tiles()) {
-        Some(tiles) => Some(usize::try_from(tiles.entries(made.size))?),
-        None => None,
+    let (entries, records) = match absorb.and_then(|absorb| absorb.tiles()) {
+        Some(tiles) => (
+            Some(usize::try_from(tiles.entries(made.size))?),
+            Some(survey::words_for(tiles, made.size)),
+        ),
+        None => (None, None),
     };
-    let held_words: Vec<usize> = sizes.iter().copied().chain(entries).collect();
+    let held_words: Vec<usize> = sizes
+        .iter()
+        .copied()
+        .chain(entries)
+        .chain(records)
+        .collect();
     let bytes = admitted(server, host, &held_words, "the world")?;
     server.fits(Work::build(sparse), bytes, "building the world")?;
     let began = server.now();
@@ -1159,6 +1183,20 @@ pub(super) fn tiles_of(held: &Json, size: [u32; 3]) -> Result<Option<Tiles>, Fai
         .and_then(Json::int)
         .and_then(|one| u32::try_from(one).ok())
         .ok_or_else(|| unread("tiles.wall"))?;
+    if let Some(axis) = side.iter().position(|&tile| tile > TILE_MOST) {
+        let world = size.get(axis).copied().unwrap_or_default();
+        if world >= TILE_MOST {
+            let tile = side.get(axis).copied().unwrap_or_default();
+            return Err(limited(
+                Code::TilesSide,
+                &format!("$.tiles.side[{axis}]"),
+                format!(
+                    "a tile side of {tile} cells on axis {axis} is past the {TILE_MOST} cells the tiles read's hash takes"
+                ),
+                counted(TILE_MOST),
+            ));
+        }
+    }
     match Tiles::fitted(side, wall, size) {
         Ok(tiles) => Ok(Some(tiles)),
         Err(TilesUnfit::Side { axis }) => {
@@ -2030,8 +2068,10 @@ pub fn exactly(value: u128) -> Json {
 }
 
 fn read(server: &mut Server<'_>, held: &Json) -> Result<Json, Failed> {
-    let absorbed = words_of(held, "form")? == "absorbed";
-    if !absorbed {
+    let form = words_of(held, "form")?;
+    let absorbed = form == "absorbed";
+    let tiled = form == "tiles";
+    if !absorbed && !tiled {
         for key in ["from", "to"] {
             if held.get(key).is_none() {
                 return Err(refused(
@@ -2045,7 +2085,7 @@ fn read(server: &mut Server<'_>, held: &Json) -> Result<Json, Failed> {
             return Err(refused(
                 Code::ReadForm,
                 "$.cursor",
-                "cursor is for form absorbed".to_owned(),
+                "cursor is for form absorbed or tiles".to_owned(),
             ));
         }
     }
@@ -2054,6 +2094,9 @@ fn read(server: &mut Server<'_>, held: &Json) -> Result<Json, Failed> {
     let now = live.world.frame();
     if absorbed {
         return absorbed_read(live, held, number, now);
+    }
+    if tiled {
+        return tiles_read(live, held, number, now);
     }
     let size = live.world.size();
     let from = corner(held, "from")?;
@@ -2196,18 +2239,11 @@ fn absorbed_read(live: &mut Live<'_>, held: &Json, number: u32, now: u32) -> Res
         }
         at += words.len();
     }
-    let lattice = tiles.lattice(size);
-    let mut shown = vec![
-        ("side", sized(tiles.side())),
-        ("wall", counted(tiles.wall())),
-        ("lattice", sized(lattice)),
-    ];
-    shown.push(("count", Json::Int(i64::try_from(tiles.count(size))?)));
     let mut answer = vec![
         ("world", counted(number)),
         ("frame", counted(now)),
         ("form", text("absorbed")),
-        ("tiles", map(shown)),
+        ("tiles", tiles_answered(tiles, size)?),
         ("set", Json::Int(i64::try_from(set)?)),
         ("cursor", number_of(cursor)),
         ("entries", Json::List(listed)),
@@ -2216,6 +2252,113 @@ fn absorbed_read(live: &mut Live<'_>, held: &Json, number: u32, now: u32) -> Res
         answer.push(("next", number_of(next)));
     }
     Ok(map(answer))
+}
+
+fn tiles_read(live: &mut Live<'_>, held: &Json, number: u32, now: u32) -> Result<Json, Failed> {
+    for key in ["from", "to", "since", "mark", "bits", "format"] {
+        if held.get(key).is_some() {
+            return Err(refused(
+                Code::ReadForm,
+                &format!("$.{key}"),
+                format!("{key} is not for form tiles, which reads every tile of the world"),
+            ));
+        }
+    }
+    let Some(tiles) = live.world.tiles() else {
+        return Err(refused(
+            Code::ReadForm,
+            "$.form",
+            "form tiles reads a world made with tiles, and this world has none".to_owned(),
+        ));
+    };
+    let plane = if held.get("plane").is_some() || current(held) {
+        plane_of(held, &live.world)?
+    } else {
+        live.world.current().unwrap_or(0)
+    };
+    let size = live.world.size();
+    let count = tiles.count(size);
+    let entries = usize::try_from(tiles.entries(size))?;
+    let cursor = match held.get("cursor") {
+        Some(_) => int(held, "cursor")? as usize,
+        None => 0,
+    };
+    if cursor > entries {
+        return Err(limited(
+            Code::Outside,
+            "$.cursor",
+            format!("entry {cursor} is past the {entries} entries of this world"),
+            number_of(entries),
+        ));
+    }
+    let window = u64::from(live.world.survey_window().max(1));
+    let bits = BITS as usize;
+    let mut listed_count = 0_u64;
+    let mut listed = Vec::new();
+    let mut bytes = 0_usize;
+    let mut next = None;
+    let mut first = 0_u64;
+    while first < count {
+        let many = window.min(count - first);
+        let records = live
+            .world
+            .tile_survey(plane, u32::try_from(first)?, u32::try_from(many)?)?;
+        let base = usize::try_from(first)? * bits;
+        for (offset, record) in records.iter().enumerate() {
+            if record.count == 0 {
+                continue;
+            }
+            listed_count += 1;
+            let entry = base + offset;
+            if entry < cursor || next.is_some() {
+                continue;
+            }
+            let shown = tile_entry(entry, record);
+            let length = crate::wire::written(&shown).len() + 1;
+            if listed.len() == ABSORBED_MOST || bytes + length > ABSORBED_BYTES {
+                next = Some(entry);
+                continue;
+            }
+            bytes += length;
+            listed.push(shown);
+        }
+        first += many;
+    }
+    let mut answer = vec![
+        ("world", counted(number)),
+        ("frame", counted(now)),
+        ("form", text("tiles")),
+        ("plane", counted(plane)),
+        ("tiles", tiles_answered(tiles, size)?),
+        ("listed", Json::Int(i64::try_from(listed_count)?)),
+        ("cursor", number_of(cursor)),
+        ("entries", Json::List(listed)),
+    ];
+    if let Some(next) = next {
+        answer.push(("next", number_of(next)));
+    }
+    Ok(map(answer))
+}
+
+fn tile_entry(entry: usize, record: &Surveyed) -> Json {
+    let bits = BITS as usize;
+    Json::List(vec![
+        number_of(entry / bits),
+        number_of(entry % bits),
+        counted(record.count),
+        sized(record.least),
+        sized(record.most),
+        counted(record.hash),
+    ])
+}
+
+fn tiles_answered(tiles: Tiles, size: [u32; 3]) -> Result<Json, Failed> {
+    Ok(map(vec![
+        ("side", sized(tiles.side())),
+        ("wall", counted(tiles.wall())),
+        ("lattice", sized(tiles.lattice(size))),
+        ("count", Json::Int(i64::try_from(tiles.count(size))?)),
+    ]))
 }
 
 const ABSORBED_CHUNK: usize = 1 << 20;
@@ -2699,6 +2842,9 @@ pub fn describe(status: &Status) -> Json {
                 ("tally_read", text(TALLY_READ)),
                 ("tiles", text(TILES)),
                 ("tiles_side_least", number(TILE_LEAST)),
+                ("tiles_side_most", number(TILE_MOST)),
+                ("tiles_read", text(TILES_READ)),
+                ("tiles_read_window", number(survey::WINDOW_TILES)),
                 ("absorbed_entries", number(ABSORBED_MOST)),
                 ("absorbed_bytes", number(ABSORBED_BYTES)),
                 ("write_cells", number(READ_MOST)),

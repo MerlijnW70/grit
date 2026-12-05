@@ -3,6 +3,7 @@ pub mod clear;
 pub mod fork;
 pub mod format;
 pub mod read;
+pub mod survey;
 
 use std::fs::File;
 use std::io::Write;
@@ -448,6 +449,7 @@ pub struct World<'host> {
     absorb: Option<Absorb>,
     clearer: Clearer,
     absorbed: Option<Absorbed>,
+    survey: Option<survey::Survey>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -505,11 +507,18 @@ fn absorbing(
     Ok((passes, stages))
 }
 
-fn bound_of(scanner: &read::Scanner, sizes: &[usize], absorbed: Option<Absorbed>) -> Vec<usize> {
+fn bound_of(
+    scanner: &read::Scanner,
+    sizes: &[usize],
+    (absorbed, survey): (Option<Absorbed>, Option<survey::Survey>),
+) -> Vec<usize> {
     let mut bound = scanner.bound(sizes);
     bound.push(Clearer::words());
     if let Some(absorbed) = absorbed {
         bound.push(absorbed.words.max(1));
+    }
+    if let Some(survey) = survey {
+        bound.push(survey.words());
     }
     bound
 }
@@ -719,9 +728,16 @@ impl<'host> World<'host> {
         if let Some(absorbed) = absorbed {
             admitted.push(absorbed.words);
         }
+        if let Some(tiles) = absorb.and_then(|absorb| absorb.tiles()) {
+            admitted.push(survey::words_for(tiles, size));
+        }
         host.limits()
             .admits_on(&admitted, None, host.heap())
             .map_err(fitted)?;
+        let surveyed = match pool {
+            Some(held) => survey::Source::Sparse(held),
+            None => survey::Source::Dense(rule.windows(&plan)),
+        };
         let source = match pool {
             Some(held) => read::Source::Sparse(held),
             None => read::Source::Dense(rule.windows(&plan)),
@@ -752,9 +768,28 @@ impl<'host> World<'host> {
                 what: "the absorbed entries do not follow the clearer's binding".to_owned(),
             }));
         }
+        let survey = match (absorb.and_then(|absorb| absorb.tiles()), absorbed) {
+            (Some(tiles), Some(absorbed)) => {
+                let (survey, modules) = survey::surveyor(
+                    plan.subgroup,
+                    (absorbed.binding + 1, passes.len()),
+                    (size, tiles),
+                    surveyed,
+                )?;
+                for module in modules {
+                    passes.push(module);
+                    stages.push(vec![Groups::Fixed(0)]);
+                    if let Some(held) = back.as_mut() {
+                        held.push(vec![Groups::Fixed(0)]);
+                    }
+                }
+                Some(survey)
+            }
+            _ => None,
+        };
         let modules: Vec<&[u32]> = passes.iter().map(Vec::as_slice).collect();
         let mut live = host
-            .resident(&bound_of(&scanner, &sizes, absorbed), &modules)
+            .resident(&bound_of(&scanner, &sizes, (absorbed, survey)), &modules)
             .map_err(built_from(&rule))?;
         filled(&mut live, absorbed, None)?;
         Ok(Self {
@@ -778,6 +813,7 @@ impl<'host> World<'host> {
             absorb,
             clearer,
             absorbed,
+            survey,
         })
     }
 

@@ -33,6 +33,10 @@ pub const HEAD: u32 = 20;
 
 pub const TILE_LEAST: u32 = 8;
 
+/// The widest tile side `grit_world_create` takes: the tiles read packs a
+/// cell's offset on each axis into its own 10 bits of the hashed word.
+pub const TILE_MOST: u32 = 1 << 10;
+
 pub const NEVER: u32 = u32::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

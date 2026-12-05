@@ -2256,12 +2256,14 @@ pub fn image_shaped(
 
 fn world_bytes(_: &Host, live: &Live<'_>) -> u64 {
     let entries = live.world.absorbed_words();
+    let records = live.world.survey_words();
     let held_words: Vec<usize> = live
         .world
         .sizes()
         .iter()
         .copied()
         .chain((entries > 0).then_some(entries))
+        .chain((records > 0).then_some(records))
         .collect();
     budget::world_cost(&held_words)
 }

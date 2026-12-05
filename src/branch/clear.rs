@@ -97,6 +97,7 @@ impl World<'_> {
         let binding = self.clearer.binding as usize;
         let subgroup = self.plan.subgroup;
         let quiet = vec![Groups::Fixed(0); self.clearer.pass];
+        let rest = vec![Groups::Fixed(0); self.passes.len().saturating_sub(self.clearer.pass + 1)];
         let mut needs = Vec::new();
         let mut base = 0_u32;
         while base < total {
@@ -109,7 +110,7 @@ impl World<'_> {
             let run = [Groups::Fixed(units.div_ceil(subgroup))];
             let got = self
                 .live
-                .run_reading(&[&quiet, &run], binding, HEAD as usize)?;
+                .run_reading(&[&quiet, &run, &rest], binding, HEAD as usize)?;
             let count = got.get(COUNT as usize).copied().unwrap_or_default();
             out.words += u64::from(got.get(WORDS as usize).copied().unwrap_or_default());
             out.lanes += u64::from(units);

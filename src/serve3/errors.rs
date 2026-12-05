@@ -570,7 +570,7 @@ impl Code {
                 "Give plane or current true, not both: current names the plane itself."
             }
             Self::ReadForm => {
-                "Give since only with form changed, always with it, and mark only with form set or changed."
+                "Give since only with form changed, always with it, and mark only with form set or changed; give form absorbed or tiles only on a world made with tiles, without from, to, since, mark, bits or format, and cursor only with them."
             }
             Self::MarkUnknown => {
                 "Read with form set and mark true to take a new mark; marks are held in this server's memory only, so a save, an open, a restart and a rebuild after a lost device start without them."
@@ -661,7 +661,7 @@ impl Code {
                 "Drive a plane the law only reads, or give current true on an iterating law: a plane the step writes would replace the driven words."
             }
             Self::TilesSide => {
-                "Give each tile side a power of two of at least 8 that divides the world's side on its axis, as grit_world_create answers size; limit names that side."
+                "Give each tile side a power of two of at least 8 and at most 1024 that divides the world's side on its axis, as grit_world_create answers size; limit names that side, or 1024 for a side past it."
             }
             Self::TilesWall => {
                 "Give a wall of at least 1 cell that leaves an inside in every tile: twice the wall below each tile side; limit names the thickest wall that fits."

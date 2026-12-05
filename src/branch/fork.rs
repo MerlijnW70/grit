@@ -41,7 +41,7 @@ impl<'host> World<'host> {
         let mut live = self
             .host
             .resident(
-                &bound_of(&self.scanner, &self.sizes, self.absorbed),
+                &bound_of(&self.scanner, &self.sizes, (self.absorbed, self.survey)),
                 &modules,
             )
             .map_err(built_from(&self.rule))?;
@@ -73,6 +73,7 @@ impl<'host> World<'host> {
             absorb: self.absorb,
             clearer: self.clearer,
             absorbed: self.absorbed,
+            survey: self.survey,
         })
     }
 
