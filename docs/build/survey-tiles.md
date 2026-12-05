@@ -1,6 +1,6 @@
 # Job: many small worlds in one, exact until each touches its walls
 
-Grit (https://github.com/MerlijnW70/grit, branch `core-rv2-r3` at commit 28da4bbc4dc0b92fd9d61b5f9dd5d2ddd137a595) is a sparse-grid cellular simulation on Vulkan compute, built on the simdr SPIR-V emitter (local F:\simdr at commit 9dec3b7). This job touches the absorbing border (`src/border.rs`, `src/branch.rs`, `src/branch/read.rs`, `src/serve3/tools.rs`, `src/serve3/errors.rs`, `docs/law-worlds.md`). It is job 1 of the batched survey in `docs/design/batched-survey.md` (on `main`, not on the pinned branch; it is quoted where needed below).
+Grit (https://github.com/MerlijnW70/grit, branch `main` at commit 6608d5d29d3819a4c659ff9984268bc47cc7ecd3) is a sparse-grid cellular simulation on Vulkan compute, built on the simdr SPIR-V emitter (local F:\simdr at commit 9dec3b7). This job touches the absorbing border (`src/border.rs`, `src/branch.rs`, `src/branch/read.rs`, `src/serve3/tools.rs`, `src/serve3/errors.rs`, `docs/law-worlds.md`). It is job 1 of the batched survey in `docs/design/batched-survey.md` (not at the pinned commit; it is quoted where needed below).
 
 ## Goal
 
@@ -35,7 +35,7 @@ Seeds, as `[x, y, z]` cells; both move along +y:
 ## How to work
 
 - Clone both repositories next to each other into your job directory, so that Grit's `simdr = { path = "../simdr" }` resolves:
-  - `git clone https://github.com/MerlijnW70/grit grit`, then `git -C grit checkout 28da4bbc4dc0b92fd9d61b5f9dd5d2ddd137a595`;
+  - `git clone https://github.com/MerlijnW70/grit grit`, then `git -C grit checkout 6608d5d29d3819a4c659ff9984268bc47cc7ecd3`;
   - `git clone F:\simdr simdr`, then `git -C simdr checkout 9dec3b7`.
 
   Never change F:\grit or F:\simdr themselves.
@@ -72,7 +72,7 @@ The judge also writes a break of their own choosing against the delivered code. 
 
 In your job directory:
 
-- `patches/`: the work as `git format-patch 28da4bbc4dc0b92fd9d61b5f9dd5d2ddd137a595..HEAD -o patches`, one commit per logical step, each with an English message that says what changed and why. The patches must apply with `git am` on a fresh clone at the pinned commit.
+- `patches/`: the work as `git format-patch 6608d5d29d3819a4c659ff9984268bc47cc7ecd3..HEAD -o patches`, one commit per logical step, each with an English message that says what changed and why. The patches must apply with `git am` on a fresh clone at the pinned commit.
 - `break.patch`: as above, made with `git diff` on top of the applied patches.
 - `notes.md`:
   - what was done and what was not;

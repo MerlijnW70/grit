@@ -16,7 +16,7 @@ So the work is in the growers, and a growth pattern does not fit in a small box.
 
 ## What exists, and where
 
-On `main` (92acc0d):
+On `main` before the merge of `core-rv2-r3` (92acc0d):
 
 - A world is one `Resident` with its own buffers, descriptor set and pipelines (`src/branch.rs:444-460`). Frames go in batches of 64 per command buffer (`src/branch.rs:26`). The server caps a submission at 250 ms (`src/serve3/budget.rs:11-17`).
 - The grid is a torus of power-of-two sides, wrapped by masking (`src/geometry.rs:172-185`, `src/halo.rs:126`). The engine is a block automaton on 2 x 2 x 2 octs (`src/sand3.rs:76-98`).
@@ -26,7 +26,7 @@ On `main` (92acc0d):
 - The circuit search is the precedent for a crowd. Up to 65,536 candidates (`CROWD`, `src/serve.rs:21`) sit side by side in one binding, one lane per candidate (`src/marking.rs:187-192`). Every 100 rounds the host reads all scores and picks the leader on the host (`src/serve.rs:511,640`). A result that is not solved carries `rounds` and `crowd` (`src/serve.rs:799-805`). Each doubling of the crowd rebuilds the kernels, because sizes are baked in as constants: there are no push constants.
 - Stream compaction already makes a list on the device and tells the host its length: `sweep` and `scan` write `GRAND`, `gather` scatters into `DENSE`, `prepare` writes an indirect dispatch (`src/sweep.rs:107-137`, `src/compact.rs:450-838`). The host reads one word, then the list (`src/bin/pour.rs:128`).
 
-On the unmerged branch `origin/core-rv2-r3` (28da4bb, 117 commits past `main`; the GL4 and GL5 runs used a build of 552419a on it):
+From branch `core-rv2-r3`, merged into `main` at 28da4bb (117 commits; the GL4 and GL5 runs used a build of 552419a on it):
 
 - Laws iterate on alternating planes (5b6bfa1), so a synchronous B/S rule runs as a law with `"alternate": [0, 1]`.
 - Bit-parallel laws (7e95a11). A law learned on bit 0 with `"parallel": true` acts on all 32 bits at once, so one world carries 32 independent worlds, one per bit. GL4 ran 32 starts per world this way; GL5's `gpuff28.py` used it for one puffer.
@@ -34,7 +34,7 @@ On the unmerged branch `origin/core-rv2-r3` (28da4bb, 117 commits past `main`; t
 - An absorbing border (880286b) and laws that look on sparse worlds (f9232da).
 - `grit_law_check` (`src/serve3/check.rs`): up to 256 starts (`STARTS_MOST`), each scored against targets, with a sha256 fingerprint of each end state. Under a wrapped border it shares one dense world among tiles, each with a margin of `(1 + halo) * frames` cells. That margin grows with the window, so it does not scale to 1,200 frames. It checks against a known answer. It does not discover.
 
-This design builds on that branch. Merging it, or rebasing this work onto it, comes first and is the owner's call.
+This design builds on `main` at 6608d5d, which holds that branch.
 
 ## The design
 
@@ -97,7 +97,6 @@ GL5 left a ground truth: `pairs-p6full.json` (ships per start at 1,200 generatio
 
 Each is a build spec in `docs/build/`, judged on a fresh clone: the gate on the GPU, plus a deliberate break that must fail a named test.
 
-0. **Owner:** merge `origin/core-rv2-r3` into `main`, or pin the jobs to it.
 1. **Tiles times bits with an absorbed lattice and `edge`.** Test: each start of a batch equals its own `grit_world_create` world bit for bit up to its `edge` (fingerprints), on random starts and on the GL5 seeds.
 2. **Per-tile, per-bit reduction (count, box, translation-free hash) over the tail.** Test: equal to the same numbers computed on the host from the read-back states.
 3. **Classifier plus hit compaction.** Test: the known objects classify as expected. A dead seed is dead, a still life is still. The c/2 ship of B6/S3,5,9 is a ship with p 2 and d (0, 1, 0). The p6 and p28 puffers are `grows` with gains 8 per 6 and 8 per 28, or `reached_edge` in a small tile. The test also checks that only requested classes come back.
