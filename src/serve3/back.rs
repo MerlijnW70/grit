@@ -249,6 +249,13 @@ fn walked(server: &mut Server<'_>, held: &Json) -> Result<Json, Failed> {
     let live = server.world(held)?;
     super::page::lawful_checked(&live.world, number, "$.world")?;
     let rule = live.world.rule().to_owned();
+    if live.world.tiles().is_some() {
+        return Err(refused(
+            Code::NotReversible,
+            "$.world",
+            "the world absorbs at the walls of its tiles, which lose what enters them, so it has no inverse to walk back with; nothing ran".to_owned(),
+        ));
+    }
     if live.world.absorb().is_some() {
         return Err(refused(
             Code::NotReversible,
@@ -448,7 +455,7 @@ fn checked(server: &mut Server<'_>, number: u32, start: &Image, done: u32) -> Re
         Err(why) if super::lost_device(why.as_ref()) => return Err(why),
         Err(why) => why,
     };
-    let rebuilt = super::law::opened(host, start, None)?;
+    let rebuilt = super::law::opened(host, start, &crate::branch::format::Edge::default())?;
     server.world_at(number, "$.world")?.world = rebuilt;
     Err(why)
 }

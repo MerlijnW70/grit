@@ -266,17 +266,15 @@ pub fn made_world<'host>(
 pub fn opened<'host>(
     host: &'host Host,
     image: &crate::branch::Image,
-    absorb: Option<crate::border::Absorb>,
+    edge: &crate::branch::format::Edge,
 ) -> Result<World<'host>, Failed> {
     match &image.law {
-        crate::branch::Law::Rule { .. } => {
-            World::open_absorbing(host, image, Stepping::Listed, absorb)
-        }
+        crate::branch::Law::Rule { .. } => World::open_edged(host, image, Stepping::Listed, edge),
         crate::branch::Law::Law { canonical, .. } => {
             let law = compiled(canonical)?;
             let class = background_class(&law, &image.params);
             let sparse = matches!(image.state, crate::branch::State::Sparse { .. });
-            World::open_absorbing(host, image, stepping_of(&class, sparse), absorb)
+            World::open_edged(host, image, stepping_of(&class, sparse), edge)
         }
     }
 }

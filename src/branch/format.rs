@@ -3,7 +3,7 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::border::Absorb;
+use crate::border::{Absorb, Tiles};
 use crate::wire::{self, Json};
 
 use super::Refused;
@@ -21,6 +21,25 @@ pub const POOL: [u8; 4] = *b"POOL";
 pub const DENSE: [u8; 4] = *b"DENS";
 pub const SUM: [u8; 4] = *b"SUM ";
 pub const ABSORB: [u8; 4] = *b"ABSB";
+pub const TILES: [u8; 4] = *b"TILE";
+
+const TILES_HEAD: usize = 4;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Edge {
+    pub absorb: Option<Absorb>,
+    pub absorbed: Vec<u32>,
+}
+
+impl Edge {
+    #[must_use]
+    pub const fn of(absorb: Option<Absorb>) -> Self {
+        Self {
+            absorb,
+            absorbed: Vec::new(),
+        }
+    }
+}
 
 pub const UNIFORM: u32 = u32::MAX;
 
@@ -552,14 +571,24 @@ pub fn text_words(text: &str) -> Vec<u32> {
 }
 
 pub fn encode<W: Write>(image: &Image, out: W) -> io::Result<(W, u64)> {
-    encode_with(image, None, out)
+    encode_with(image, &Edge::default(), out)
 }
 
-pub fn encode_with<W: Write>(
-    image: &Image,
-    absorb: Option<Absorb>,
-    out: W,
-) -> io::Result<(W, u64)> {
+pub fn encode_with<W: Write>(image: &Image, edge: &Edge, out: W) -> io::Result<(W, u64)> {
+    if let Some(tiles) = edge.absorb.and_then(|absorb| absorb.tiles())
+        && tiles.entries(image.size) != edge.absorbed.len() as u64
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "tiles of {:?} cells in a world of {:?} cells keep {} absorbed entries, and {} were given",
+                tiles.side(),
+                image.size,
+                tiles.entries(image.size),
+                edge.absorbed.len()
+            ),
+        ));
+    }
     let mut sealing = Sealing {
         out,
         hash: Sha256::new(),
@@ -587,8 +616,17 @@ pub fn encode_with<W: Write>(
         image.law.tag(),
         &text_words(&image.law.canonical(image.params.len())),
     )?;
-    if let Some(absorb) = absorb {
-        sealing.section(ABSORB, &absorb.cells())?;
+    if let Some(absorb) = edge.absorb {
+        match absorb.tiles() {
+            Some(tiles) => {
+                let mut words = Vec::with_capacity(TILES_HEAD + edge.absorbed.len());
+                words.extend_from_slice(&tiles.side());
+                words.push(tiles.wall());
+                words.extend_from_slice(&edge.absorbed);
+                sealing.section(TILES, &words)?;
+            }
+            None => sealing.section(ABSORB, &absorb.cells())?,
+        }
     }
     match &image.state {
         State::Dense(cells) => sealing.section(DENSE, cells)?,
@@ -719,15 +757,19 @@ fn sized(what: &'static str, header: u64, found: u64) -> Refused {
 }
 
 pub fn decode<R: Read>(input: R, length: u64) -> Result<Image, Refused> {
-    match decode_with(input, length)? {
-        (image, None) => Ok(image),
-        (_, Some(_)) => Err(malformed(
+    let (image, edge) = decode_with(input, length)?;
+    match edge.absorb {
+        None => Ok(image),
+        Some(absorb) if absorb.tiles().is_some() => Err(malformed(
+            "the world absorbs at the walls of its tiles; read it with decode_with, which keeps the tiles",
+        )),
+        Some(_) => Err(malformed(
             "the world absorbs at its border; read it with decode_with, which keeps the border",
         )),
     }
 }
 
-pub fn decode_with<R: Read>(input: R, length: u64) -> Result<(Image, Option<Absorb>), Refused> {
+pub fn decode_with<R: Read>(input: R, length: u64) -> Result<(Image, Edge), Refused> {
     let mut taking = Taking {
         input,
         hash: Sha256::new(),
@@ -805,6 +847,39 @@ pub fn decode_with<R: Read>(input: R, length: u64) -> Result<(Image, Option<Abso
     judged(header, sections)
 }
 
+fn tiled(header: &Header, sections: &mut Vec<([u8; 4], Vec<u32>)>) -> Result<Edge, Refused> {
+    let Some(at) = sections.iter().position(|(tag, _)| *tag == TILES) else {
+        return Ok(Edge::default());
+    };
+    if at != 1 {
+        return Err(malformed(
+            "the tiles section comes right after the law section",
+        ));
+    }
+    let (_, mut payload) = sections.remove(at);
+    if payload.len() < TILES_HEAD {
+        return Err(sized("tiles", TILES_HEAD as u64, payload.len() as u64));
+    }
+    let absorbed = payload.split_off(TILES_HEAD);
+    let word = |at: usize| payload.get(at).copied().unwrap_or_default();
+    let side = [word(0), word(1), word(2)];
+    let wall = word(3);
+    let tiles = Tiles::fitted(side, wall, header.size).map_err(|_| {
+        malformed(format!(
+            "tiles of {side:?} cells with walls of {wall} cells do not fit a world of {:?} cells",
+            header.size
+        ))
+    })?;
+    let wanted = tiles.entries(header.size);
+    if absorbed.len() as u64 != wanted {
+        return Err(sized("absorbed entries", wanted, absorbed.len() as u64));
+    }
+    Ok(Edge {
+        absorb: Some(Absorb::tiled(tiles)),
+        absorbed,
+    })
+}
+
 fn absorbed(
     header: &Header,
     sections: &mut Vec<([u8; 4], Vec<u32>)>,
@@ -835,14 +910,25 @@ fn absorbed(
 fn judged(
     header: Header,
     mut sections: Vec<([u8; 4], Vec<u32>)>,
-) -> Result<(Image, Option<Absorb>), Refused> {
+) -> Result<(Image, Edge), Refused> {
     if let Some((tag, _)) = sections
         .iter()
-        .find(|(tag, _)| ![RULE, LAW, TABLE, POOL, DENSE, ABSORB].contains(tag))
+        .find(|(tag, _)| ![RULE, LAW, TABLE, POOL, DENSE, ABSORB, TILES].contains(tag))
     {
         return Err(Refused::Section { tag: *tag });
     }
+    if sections.iter().any(|(tag, _)| *tag == ABSORB)
+        && sections.iter().any(|(tag, _)| *tag == TILES)
+    {
+        return Err(malformed(
+            "a world absorbs at its border or at the walls of its tiles, not both",
+        ));
+    }
     let absorb = absorbed(&header, &mut sections)?;
+    let edge = match absorb {
+        Some(absorb) => Edge::of(Some(absorb)),
+        None => tiled(&header, &mut sections)?,
+    };
     if header.channels == 0 || header.channels > MOST_CHANNELS {
         return Err(malformed(format!(
             "the world has {} channels, and version {VERSION} holds 1 to {MOST_CHANNELS}",
@@ -942,7 +1028,7 @@ fn judged(
             size: header.size,
             state,
         },
-        absorb,
+        edge,
     ))
 }
 
@@ -1101,7 +1187,7 @@ pub fn fetch(path: &Path) -> Result<Image, Refused> {
     decode(BufReader::with_capacity(1 << 20, file), length)
 }
 
-pub fn fetch_with(path: &Path) -> Result<(Image, Option<Absorb>), Refused> {
+pub fn fetch_with(path: &Path) -> Result<(Image, Edge), Refused> {
     let file = File::open(path).map_err(|why| failed(&why))?;
     let length = file.metadata().map_err(|why| failed(&why))?.len();
     decode_with(BufReader::with_capacity(1 << 20, file), length)
@@ -1149,8 +1235,8 @@ pub fn store(path: &Path, image: &Image) -> Result<u64, Refused> {
     store_with(path, image, |file| file)
 }
 
-pub fn store_absorbing(path: &Path, image: &Image, absorb: Option<Absorb>) -> Result<u64, Refused> {
-    stored(path, (image, absorb), |file| file)
+pub fn store_absorbing(path: &Path, image: &Image, edge: &Edge) -> Result<u64, Refused> {
+    stored(path, (image, edge), |file| file)
 }
 
 pub fn store_with<W, F>(path: &Path, image: &Image, wrap: F) -> Result<u64, Refused>
@@ -1158,14 +1244,10 @@ where
     W: Write,
     F: FnOnce(File) -> W,
 {
-    stored(path, (image, None), wrap)
+    stored(path, (image, &Edge::default()), wrap)
 }
 
-pub fn stored<W, F>(
-    path: &Path,
-    (image, absorb): (&Image, Option<Absorb>),
-    wrap: F,
-) -> Result<u64, Refused>
+pub fn stored<W, F>(path: &Path, (image, edge): (&Image, &Edge), wrap: F) -> Result<u64, Refused>
 where
     W: Write,
     F: FnOnce(File) -> W,
@@ -1173,7 +1255,7 @@ where
     let (temporary, file) = fresh(path).map_err(|why| failed(&why))?;
     let written = (|| -> io::Result<u64> {
         let out = BufWriter::with_capacity(1 << 20, wrap(file));
-        let (out, written) = encode_with(image, absorb, out)?;
+        let (out, written) = encode_with(image, edge, out)?;
         let inner = out.into_inner().map_err(io::IntoInnerError::into_error)?;
         drop(inner);
         OpenOptions::new()

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::border::{Absorb, Box3};
-use crate::branch::format::{Image, Sha256, State, UNIFORM, brick_cells};
+use crate::border::{Absorb, Box3, Tiles};
+use crate::branch::format::{Edge, Image, Sha256, State, UNIFORM, brick_cells};
 use crate::branch::{self, World};
 use crate::host::Host;
 
@@ -63,6 +63,8 @@ const WRITE_PLANE: u32 = 9;
 const CLEAR: u32 = 10;
 
 const ABSORB: u32 = 11;
+
+const TILES: u32 = 12;
 
 pub const FORMAT_VERSION: u32 = 2;
 
@@ -166,6 +168,7 @@ pub struct Ledger {
     pub base: Base,
     pub law: Option<Arc<str>>,
     pub absorb: Option<Absorb>,
+    base_absorbed: Option<Arc<Vec<u32>>>,
     pub entries: Vec<Entry>,
     pub frame: u32,
     recorded: Vec<Duration>,
@@ -183,6 +186,7 @@ impl Ledger {
             base: Base::Created(made),
             law: None,
             absorb: None,
+            base_absorbed: None,
             entries: Vec::new(),
             frame: 0,
             recorded: Vec::new(),
@@ -201,6 +205,7 @@ impl Ledger {
             base: Base::Snapshot(snap),
             law: None,
             absorb: None,
+            base_absorbed: None,
             entries: Vec::new(),
             recorded: Vec::new(),
             costs: Vec::new(),
@@ -215,6 +220,22 @@ impl Ledger {
     pub const fn with_absorb(mut self, absorb: Option<Absorb>) -> Self {
         self.absorb = absorb;
         self
+    }
+
+    pub fn absorbed_at_base(&mut self, absorbed: Vec<u32>) {
+        self.base_absorbed = (!absorbed.is_empty()).then(|| Arc::new(absorbed));
+    }
+
+    #[must_use]
+    pub fn base_edge(&self) -> Edge {
+        Edge {
+            absorb: self.absorb,
+            absorbed: self
+                .base_absorbed
+                .as_ref()
+                .map(|held| held.as_ref().clone())
+                .unwrap_or_default(),
+        }
     }
 
     #[must_use]
@@ -383,7 +404,8 @@ impl Ledger {
     pub fn rebase(&mut self, snap: Arc<Snap>, cost: Duration) {
         let snapping = cost;
         let law = self.law.take();
-        *self = Self::snapped(snap).with_law(law);
+        let absorb = self.absorb;
+        *self = Self::snapped(snap).with_law(law).with_absorb(absorb);
         self.snapping = snapping;
     }
 
@@ -391,7 +413,9 @@ impl Ledger {
         let entries = self.entries.split_off(from.min(self.entries.len()));
         let recorded = self.recorded.split_off(from.min(self.recorded.len()));
         let costs = self.costs.split_off(from.min(self.costs.len()));
-        let mut ledger = Self::snapped(snap).with_law(self.law.take());
+        let mut ledger = Self::snapped(snap)
+            .with_law(self.law.take())
+            .with_absorb(self.absorb);
         ledger.snapping = cost;
         for ((entry, spent), priced) in entries.into_iter().zip(recorded).zip(costs) {
             ledger.push_priced(entry, spent, priced);
@@ -673,7 +697,14 @@ impl Keep {
             record(&mut words, (LAW, text_words(law)));
         }
         if let Some(absorb) = ledger.absorb {
-            record(&mut words, (ABSORB, absorb.cells().to_vec()));
+            match absorb.tiles() {
+                Some(tiles) => {
+                    let mut shape = tiles.side().to_vec();
+                    shape.push(tiles.wall());
+                    record(&mut words, (TILES, shape));
+                }
+                None => record(&mut words, (ABSORB, absorb.cells().to_vec())),
+            }
         }
         for (at, entry) in ledger.entries.iter().enumerate() {
             let spent = ledger.recorded.get(at).copied().unwrap_or_default();
@@ -866,6 +897,15 @@ impl Keep {
         if let Some((ABSORB, payload)) = records.next() {
             let cells = <[u32; 3]>::try_from(payload).ok()?;
             ledger.absorb = Some(Absorb::new(cells)?);
+            index += 1;
+            ahead = records.at;
+        }
+        records.at = ahead;
+        if ledger.absorb.is_none()
+            && let Some((TILES, payload)) = records.next()
+        {
+            let [x, y, z, wall] = <[u32; 4]>::try_from(payload).ok()?;
+            ledger.absorb = Some(Absorb::tiled(Tiles::new([x, y, z], wall)));
             index += 1;
             ahead = records.at;
         }
@@ -1239,6 +1279,21 @@ fn entry_of(tag: u32, payload: &[u32]) -> Option<(Entry, Duration)> {
 }
 
 #[must_use]
+pub fn snap_sum(image: &Image, absorbed: &[u32]) -> [u8; 32] {
+    let sum = state_of(image);
+    if absorbed.is_empty() {
+        return sum;
+    }
+    let mut hash = Sha256::new();
+    hash.update(&sum);
+    for chunk in absorbed.chunks(1 << 14) {
+        let bytes: Vec<u8> = chunk.iter().flat_map(|word| word.to_le_bytes()).collect();
+        hash.update(&bytes);
+    }
+    hash.finish()
+}
+
+#[must_use]
 pub fn state_of(image: &Image) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(image.law.name().as_bytes());
@@ -1344,7 +1399,7 @@ pub fn rebuilt<'host>(
             Some(law) => super::law::made_world(host, law, made, ledger.absorb)?,
         },
         Base::Snapshot(snap) => match (&snap.image, keep) {
-            (Some(image), _) => super::law::opened(host, image, ledger.absorb)?,
+            (Some(image), _) => super::law::opened(host, image, &ledger.base_edge())?,
             (None, Some(keep)) => {
                 let path = keep.snapshot(&snap.sum);
                 if tail_sum(&path).ok() != Some(snap.sum) {
@@ -1358,10 +1413,10 @@ pub fn rebuilt<'host>(
                     )));
                 }
                 let reading = guard.time.now();
-                let (image, absorb) = crate::branch::format::fetch_with(&path)?;
+                let (image, edge) = crate::branch::format::fetch_with(&path)?;
                 timings.file_bytes = fs::metadata(&path).map_or(0, |found| found.len());
                 timings.file = guard.time.since(reading);
-                super::law::opened(host, &image, absorb)?
+                super::law::opened(host, &image, &edge)?
             }
             (None, None) => {
                 return Err(Box::new(Refusal::new(

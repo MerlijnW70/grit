@@ -447,6 +447,13 @@ pub struct World<'host> {
     marks: Vec<read::Mark>,
     absorb: Option<Absorb>,
     clearer: Clearer,
+    absorbed: Option<Absorbed>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Absorbed {
+    binding: usize,
+    words: usize,
 }
 
 fn dense_of(rule: &Stepper, grid: Grid, plan: &Plan) -> border::Dense {
@@ -463,15 +470,16 @@ fn absorbing(
     rule: &Stepper,
     (grid, plan): (Grid, &Plan),
     pool: Option<&Bricks>,
-    absorb: Absorb,
+    (absorb, firsts): (Absorb, u32),
 ) -> Result<live::Loop, Failed> {
     let (module, groups, marker, after) = match pool {
         Some(bricks) => {
-            let (module, groups) = border::absorb_sparse(bricks, absorb)?;
+            let (module, groups) = border::absorb_sparse(bricks, absorb, firsts)?;
             (module, groups, bricks::drop_taken(bricks)?, 1)
         }
         None => {
-            let (module, groups) = border::absorb_dense(&dense_of(rule, grid, plan), absorb)?;
+            let (module, groups) =
+                border::absorb_dense(&dense_of(rule, grid, plan), absorb, firsts)?;
             (module, groups, live::tick(plan.subgroup)?, 2)
         }
     };
@@ -497,13 +505,67 @@ fn absorbing(
     Ok((passes, stages))
 }
 
-fn bound_of(scanner: &read::Scanner, sizes: &[usize]) -> Vec<usize> {
+fn bound_of(scanner: &read::Scanner, sizes: &[usize], absorbed: Option<Absorbed>) -> Vec<usize> {
     let mut bound = scanner.bound(sizes);
     bound.push(Clearer::words());
+    if let Some(absorbed) = absorbed {
+        bound.push(absorbed.words.max(1));
+    }
     bound
 }
 
+fn absorbed_of(absorb: Option<Absorb>, size: [u32; 3], sizes: &[usize]) -> Option<Absorbed> {
+    let tiles = absorb.and_then(|absorb| absorb.tiles())?;
+    Some(Absorbed {
+        binding: sizes.len() + 3,
+        words: usize::try_from(tiles.entries(size)).unwrap_or(usize::MAX),
+    })
+}
+
+fn filled(
+    live: &mut Resident<'_>,
+    absorbed: Option<Absorbed>,
+    words: Option<&[u32]>,
+) -> Result<(), Failed> {
+    let Some(absorbed) = absorbed else {
+        return Ok(());
+    };
+    if let Some(words) = words
+        && words.len() != absorbed.words
+    {
+        return Err(Box::new(Refused::Sizes {
+            what: "absorbed entries",
+            header: absorbed.words as u64,
+            found: words.len() as u64,
+        }));
+    }
+    let never = vec![border::NEVER; absorbed.words.clamp(1, ZEROS)];
+    let mut at = 0;
+    while at < absorbed.words {
+        let run = never.len().min(absorbed.words - at);
+        let piece = match words {
+            Some(words) => words.get(at..at + run).unwrap_or_default(),
+            None => never.get(..run).unwrap_or_default(),
+        };
+        live.write_at(absorbed.binding, at, piece)?;
+        at += run;
+    }
+    Ok(())
+}
+
 fn fitting(absorb: Option<Absorb>, size: [u32; 3]) -> Result<(), Failed> {
+    if let Some(tiles) = absorb.and_then(|absorb| absorb.tiles()) {
+        if tiles.unfit(size).is_some() {
+            return Err(Box::new(Refused::Malformed {
+                what: format!(
+                    "tiles of {:?} cells with walls of {} cells do not fit a world of {size:?} cells",
+                    tiles.side(),
+                    tiles.wall()
+                ),
+            }));
+        }
+        return Ok(());
+    }
     if let Some(axis) = absorb.and_then(|absorb| absorb.too_wide(size)) {
         return Err(Box::new(Refused::Malformed {
             what: format!(
@@ -619,13 +681,19 @@ impl<'host> World<'host> {
             Some(_) => None,
             None => rule.inverse()?,
         };
+        let size = [grid.wide, grid.deep, grid.tall];
+        let absorbed = absorbed_of(absorb, size, &sizes);
+        let firsts = match absorbed {
+            Some(absorbed) => u32::try_from(absorbed.binding)?,
+            None => 0,
+        };
         let (passes, stages) = match absorb {
             Some(absorb) => absorbing(
                 (passes, stages),
                 &rule,
                 (grid, &plan),
                 pool.as_ref(),
-                absorb,
+                (absorb, firsts),
             )?,
             None => (passes, stages),
         };
@@ -647,14 +715,17 @@ impl<'host> World<'host> {
             }
             None => (passes, stages, None),
         };
+        let mut admitted = sizes.clone();
+        if let Some(absorbed) = absorbed {
+            admitted.push(absorbed.words);
+        }
         host.limits()
-            .admits_on(&sizes, None, host.heap())
+            .admits_on(&admitted, None, host.heap())
             .map_err(fitted)?;
         let source = match pool {
             Some(held) => read::Source::Sparse(held),
             None => read::Source::Dense(rule.windows(&plan)),
         };
-        let size = [grid.wide, grid.deep, grid.tall];
         let (scanner, reads) =
             read::scanner(host.width(), sizes.len(), passes.len(), size, source)?;
         let mut passes = passes;
@@ -676,10 +747,16 @@ impl<'host> World<'host> {
             binding: clearing,
             pass: passes.len() - 1,
         };
+        if absorbed.is_some_and(|absorbed| absorbed.binding != clearing as usize + 1) {
+            return Err(Box::new(Refused::Malformed {
+                what: "the absorbed entries do not follow the clearer's binding".to_owned(),
+            }));
+        }
         let modules: Vec<&[u32]> = passes.iter().map(Vec::as_slice).collect();
-        let live = host
-            .resident(&bound_of(&scanner, &sizes), &modules)
+        let mut live = host
+            .resident(&bound_of(&scanner, &sizes, absorbed), &modules)
             .map_err(built_from(&rule))?;
+        filled(&mut live, absorbed, None)?;
         Ok(Self {
             host,
             rule,
@@ -700,6 +777,7 @@ impl<'host> World<'host> {
             marks: Vec::new(),
             absorb,
             clearer,
+            absorbed,
         })
     }
 
@@ -834,6 +912,16 @@ impl<'host> World<'host> {
         stepping: Stepping,
         absorb: Option<Absorb>,
     ) -> Result<Self, Failed> {
+        Self::open_edged(host, image, stepping, &format::Edge::of(absorb))
+    }
+
+    pub fn open_edged(
+        host: &'host Host,
+        image: &Image,
+        stepping: Stepping,
+        edge: &format::Edge,
+    ) -> Result<Self, Failed> {
+        let absorb = edge.absorb;
         listed_if_sparse(matches!(image.state, State::Sparse { .. }), stepping)?;
         let rule = stepper_of(host, &image.law, &image.params, stepping)?;
         if rule.planes() != image.channels() {
@@ -906,6 +994,9 @@ impl<'host> World<'host> {
                 world
             }
         };
+        if !edge.absorbed.is_empty() {
+            filled(&mut world.live, world.absorbed, Some(&edge.absorbed))?;
+        }
         world.reseed()?;
         world.frame = image.frame;
         world
@@ -1036,6 +1127,48 @@ impl<'host> World<'host> {
     #[must_use]
     pub const fn absorb(&self) -> Option<Absorb> {
         self.absorb
+    }
+
+    #[must_use]
+    pub fn tiles(&self) -> Option<border::Tiles> {
+        self.absorb.and_then(|absorb| absorb.tiles())
+    }
+
+    #[must_use]
+    pub const fn absorbed_words(&self) -> usize {
+        match self.absorbed {
+            Some(absorbed) => absorbed.words,
+            None => 0,
+        }
+    }
+
+    pub fn absorbed(&mut self) -> Result<Option<Vec<u32>>, Failed> {
+        let Some(absorbed) = self.absorbed else {
+            return Ok(None);
+        };
+        self.absorbed_from(0, absorbed.words).map(Some)
+    }
+
+    pub fn absorbed_from(&mut self, from: usize, count: usize) -> Result<Vec<u32>, Failed> {
+        let Some(absorbed) = self.absorbed else {
+            return Err(Box::new(Refused::Malformed {
+                what: "the world has no tiles, so it keeps no absorbed entries".to_owned(),
+            }));
+        };
+        let count = count.min(absorbed.words.saturating_sub(from));
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let words = self.live.read_at(absorbed.binding, from, count)?;
+        self.words_read = self.words_read.saturating_add(words.len() as u64);
+        Ok(words)
+    }
+
+    pub fn edge(&mut self) -> Result<format::Edge, Failed> {
+        Ok(format::Edge {
+            absorb: self.absorb,
+            absorbed: self.absorbed()?.unwrap_or_default(),
+        })
     }
 
     #[must_use]
@@ -1426,7 +1559,8 @@ impl<'host> World<'host> {
 
     pub fn save(&mut self, path: &Path) -> Result<u64, Failed> {
         let image = self.image()?;
-        Ok(format::store_absorbing(path, &image, self.absorb)?)
+        let edge = self.edge()?;
+        Ok(format::store_absorbing(path, &image, &edge)?)
     }
 
     pub fn save_with<W, F>(&mut self, path: &Path, wrap: F) -> Result<u64, Failed>
@@ -1435,7 +1569,8 @@ impl<'host> World<'host> {
         F: FnOnce(File) -> W,
     {
         let image = self.image()?;
-        Ok(format::stored(path, (&image, self.absorb), wrap)?)
+        let edge = self.edge()?;
+        Ok(format::stored(path, (&image, &edge), wrap)?)
     }
 
     pub fn listed(&mut self) -> Result<u32, Failed> {
@@ -1465,8 +1600,8 @@ impl<'host> World<'host> {
     }
 
     pub fn load(host: &'host Host, path: &Path) -> Result<Self, Failed> {
-        let (image, absorb) = format::fetch_with(path)?;
-        Self::open_absorbing(host, &image, Stepping::Listed, absorb)
+        let (image, edge) = format::fetch_with(path)?;
+        Self::open_edged(host, &image, Stepping::Listed, &edge)
     }
 }
 

@@ -1526,7 +1526,18 @@ impl<'host> Server<'host> {
         taken
     }
 
-    fn snap_image(&mut self, number: u32) -> Result<(crate::branch::Image, Made, Instant), Failed> {
+    fn snap_image(
+        &mut self,
+        number: u32,
+    ) -> Result<
+        (
+            crate::branch::Image,
+            crate::branch::format::Edge,
+            Made,
+            Instant,
+        ),
+        Failed,
+    > {
         #[cfg(feature = "faults")]
         {
             let (fail, wedge) = self
@@ -1563,6 +1574,7 @@ impl<'host> Server<'host> {
         let live = self.live.get_mut(&number).ok_or("the world is not open")?;
         let began = self.book.time.now();
         let image = live.world.image()?;
+        let edge = live.world.edge()?;
         let made = Made {
             slots: match &image.state {
                 crate::branch::State::Sparse { capacity, .. } => Some(*capacity),
@@ -1570,33 +1582,33 @@ impl<'host> Server<'host> {
             },
             ..made
         };
-        Ok((image, made, began))
+        Ok((image, edge, made, began))
     }
 
     fn snap_attempt(&mut self, number: u32) -> Result<Option<Json>, Failed> {
-        let (image, made, began) = self.snap_image(number)?;
+        let (image, edge, made, began) = self.snap_image(number)?;
         self.slowly(self.snap_work());
         self.time().sleep(self.slow_idle());
         let frame = image.frame;
         let keep = self.book.keep.clone();
-        let absorb = self
-            .book
-            .held
-            .get(&number)
-            .and_then(|held| held.ledger.absorb);
         let snap = match keep.as_ref() {
             Some(keep) => journal::Snap {
-                sum: stored(keep, number, (&image, absorb))?,
+                sum: stored(keep, number, (&image, &edge))?,
                 frame,
                 made,
                 image: None,
             },
             None => journal::Snap {
-                sum: journal::state_of(&image),
+                sum: journal::snap_sum(&image, &edge.absorbed),
                 frame,
                 made,
                 image: Some(image),
             },
+        };
+        let absorbed = if keep.is_some() {
+            Vec::new()
+        } else {
+            edge.absorbed
         };
         let sum = snap.sum;
         let cost = self.since(began);
@@ -1612,6 +1624,7 @@ impl<'host> Server<'host> {
         let old = held.ledger.sum();
         let mut ledger = held.ledger.clone();
         ledger.rebase(Arc::new(snap), cost);
+        ledger.absorbed_at_base(absorbed);
         if let Some(Err(why)) = keep.as_ref().map(|keep| keep.begin(number, &ledger)) {
             self.book.release(Some(sum));
             return Ok(Some(text(&format!(
@@ -1625,42 +1638,43 @@ impl<'host> Server<'host> {
     }
 
     fn snap_behind(&mut self, number: u32, keep: Keep) -> Result<(), Failed> {
-        let started = self.snap_image(number).and_then(|(image, made, began)| {
-            let held = self
-                .book
-                .held
-                .get(&number)
-                .ok_or("the world has no journal")?;
-            let (epoch, from, bytes) = (held.epoch, held.ledger.entries.len(), held.bytes);
-            let absorb = held.ledger.absorb;
-            let frame = image.frame;
-            let slow = self.slow_idle();
-            let time = self.book.time();
-            let (sender, done) = std::sync::mpsc::channel();
-            let thread = std::thread::Builder::new()
-                .name("grit-snapshot".to_owned())
-                .spawn(move || {
-                    #[cfg(feature = "faults")]
-                    let _aside = crate::clock::aside();
-                    time.sleep(slow);
-                    let got = stored(&keep, number, (&image, absorb))
-                        .map_err(|why| refused_with(why.as_ref()).0.message);
-                    let _ = sender.send((got, time.now()));
-                })
-                .map_err(|why| io_refusal(&why))?;
-            self.book.writing = Some(Writing {
-                number,
-                epoch,
-                from,
-                frame,
-                made,
-                bytes,
-                began,
-                done,
-                thread: Some(thread),
+        let started = self
+            .snap_image(number)
+            .and_then(|(image, edge, made, began)| {
+                let held = self
+                    .book
+                    .held
+                    .get(&number)
+                    .ok_or("the world has no journal")?;
+                let (epoch, from, bytes) = (held.epoch, held.ledger.entries.len(), held.bytes);
+                let frame = image.frame;
+                let slow = self.slow_idle();
+                let time = self.book.time();
+                let (sender, done) = std::sync::mpsc::channel();
+                let thread = std::thread::Builder::new()
+                    .name("grit-snapshot".to_owned())
+                    .spawn(move || {
+                        #[cfg(feature = "faults")]
+                        let _aside = crate::clock::aside();
+                        time.sleep(slow);
+                        let got = stored(&keep, number, (&image, &edge))
+                            .map_err(|why| refused_with(why.as_ref()).0.message);
+                        let _ = sender.send((got, time.now()));
+                    })
+                    .map_err(|why| io_refusal(&why))?;
+                self.book.writing = Some(Writing {
+                    number,
+                    epoch,
+                    from,
+                    frame,
+                    made,
+                    bytes,
+                    began,
+                    done,
+                    thread: Some(thread),
+                });
+                Ok(())
             });
-            Ok(())
-        });
         if let Err(why) = &started {
             let message = refused_with(why.as_ref()).0.message;
             self.book.snap_failed(number, message);
@@ -2168,10 +2182,10 @@ fn base_work(ledger: &Ledger) -> budget::Work {
 fn stored(
     keep: &Keep,
     number: u32,
-    (image, absorb): (&crate::branch::Image, Option<crate::border::Absorb>),
+    (image, edge): (&crate::branch::Image, &crate::branch::format::Edge),
 ) -> Result<[u8; 32], Failed> {
     let pending = keep.pending(number);
-    crate::branch::format::store_absorbing(&pending, image, absorb)?;
+    crate::branch::format::store_absorbing(&pending, image, edge)?;
     let (sum, _) = keep.settle(&pending).map_err(|why| {
         let _ = std::fs::remove_file(&pending);
         io_refusal(&why)
@@ -2241,7 +2255,15 @@ pub fn image_shaped(
 }
 
 fn world_bytes(_: &Host, live: &Live<'_>) -> u64 {
-    budget::world_cost(live.world.sizes())
+    let entries = live.world.absorbed_words();
+    let held_words: Vec<usize> = live
+        .world
+        .sizes()
+        .iter()
+        .copied()
+        .chain((entries > 0).then_some(entries))
+        .collect();
+    budget::world_cost(&held_words)
 }
 
 impl transport::Served for Server<'_> {

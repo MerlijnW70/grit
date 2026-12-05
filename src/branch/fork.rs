@@ -2,14 +2,18 @@ use crate::layout::Windows;
 use crate::live;
 use crate::resident::Resident;
 
-use super::{Failed, Refused, World, bound_of, built_from};
+use super::{Absorbed, Failed, Refused, World, bound_of, built_from};
 
 fn copied(
     from: &mut Resident<'_>,
     into: &mut Resident<'_>,
-    sizes: &[usize],
+    (sizes, absorbed): (&[usize], Option<Absorbed>),
     reach: Option<(Windows, usize)>,
 ) -> Result<(), Failed> {
+    if let Some(absorbed) = absorbed {
+        let held = from.read(absorbed.binding, absorbed.words)?;
+        into.write(absorbed.binding, &held)?;
+    }
     let windows = reach.map(|(windows, _)| windows);
     for (binding, &words) in sizes.iter().enumerate() {
         let pooled = windows.is_some_and(|windows| {
@@ -36,10 +40,18 @@ impl<'host> World<'host> {
         let modules: Vec<&[u32]> = self.passes.iter().map(Vec::as_slice).collect();
         let mut live = self
             .host
-            .resident(&bound_of(&self.scanner, &self.sizes), &modules)
+            .resident(
+                &bound_of(&self.scanner, &self.sizes, self.absorbed),
+                &modules,
+            )
             .map_err(built_from(&self.rule))?;
         let reach = self.reach()?;
-        copied(&mut self.live, &mut live, &self.sizes, reach)?;
+        copied(
+            &mut self.live,
+            &mut live,
+            (&self.sizes, self.absorbed),
+            reach,
+        )?;
         Ok(Self {
             host: self.host,
             rule,
@@ -60,6 +72,7 @@ impl<'host> World<'host> {
             marks: self.marks.clone(),
             absorb: self.absorb,
             clearer: self.clearer,
+            absorbed: self.absorbed,
         })
     }
 
@@ -84,7 +97,12 @@ impl<'host> World<'host> {
         }
         let reach = from.reach()?;
         self.seen = None;
-        copied(&mut from.live, &mut self.live, &self.sizes, reach)?;
+        copied(
+            &mut from.live,
+            &mut self.live,
+            (&self.sizes, self.absorbed),
+            reach,
+        )?;
         self.params.clone_from(&from.params);
         self.frame = from.frame;
         self.backward = from.backward;

@@ -115,9 +115,12 @@ pub enum Code {
     DrivenFrames,
     DrivenLength,
     DrivenWritten,
+    TilesSide,
+    TilesWall,
+    TilesAbsorb,
 }
 
-pub const CODES: [Code; 111] = [
+pub const CODES: [Code; 114] = [
     Code::Parse,
     Code::LineTooLong,
     Code::InvalidRequest,
@@ -229,6 +232,9 @@ pub const CODES: [Code; 111] = [
     Code::DrivenFrames,
     Code::DrivenLength,
     Code::DrivenWritten,
+    Code::TilesSide,
+    Code::TilesWall,
+    Code::TilesAbsorb,
 ];
 
 impl Code {
@@ -346,6 +352,9 @@ impl Code {
             Self::DrivenFrames => "driven_frames",
             Self::DrivenLength => "driven_length",
             Self::DrivenWritten => "driven_written",
+            Self::TilesSide => "tiles_side",
+            Self::TilesWall => "tiles_wall",
+            Self::TilesAbsorb => "tiles_absorb",
         }
     }
 
@@ -650,6 +659,15 @@ impl Code {
             }
             Self::DrivenWritten => {
                 "Drive a plane the law only reads, or give current true on an iterating law: a plane the step writes would replace the driven words."
+            }
+            Self::TilesSide => {
+                "Give each tile side a power of two of at least 8 that divides the world's side on its axis, as grit_world_create answers size; limit names that side."
+            }
+            Self::TilesWall => {
+                "Give a wall of at least 1 cell that leaves an inside in every tile: twice the wall below each tile side; limit names the thickest wall that fits."
+            }
+            Self::TilesAbsorb => {
+                "Give tiles or absorb, not both: tiles already zero a wall around every tile, the world's edge included."
             }
         }
     }

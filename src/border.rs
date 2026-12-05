@@ -1,10 +1,11 @@
 use simdr::kernel::{Kernel, Shape};
 use simdr::lanes::{LaneError, U32};
 use simdr::module::{Id, op};
+use simdr::spec::{MemorySemantics, Scope};
 
 use crate::bricks::{AWAKE_LEVEL, Bricks, ENTRY, LOST, UNIFORM, VALUE};
 use crate::geometry::{Arith, Solid};
-use crate::layout::{AWAKE, HOT, Windows};
+use crate::layout::{AWAKE, HOT, PARAMS, Windows};
 use crate::live::{lane_if, state_load, state_store};
 use crate::resident::Groups;
 use crate::sand::Grid;
@@ -30,9 +31,133 @@ const KEEP: u32 = 17;
 const MODE: u32 = 18;
 pub const HEAD: u32 = 20;
 
+pub const TILE_LEAST: u32 = 8;
+
+pub const NEVER: u32 = u32::MAX;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Tiles {
+    side: [u32; 3],
+    wall: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TilesUnfit {
+    Side { axis: usize },
+    Wall { axis: usize },
+}
+
+impl Tiles {
+    #[must_use]
+    pub const fn new(side: [u32; 3], wall: u32) -> Self {
+        Self { side, wall }
+    }
+
+    pub fn fitted(side: [u32; 3], wall: u32, size: [u32; 3]) -> Result<Self, TilesUnfit> {
+        for (axis, (&tile, world)) in side.iter().zip(size).enumerate() {
+            if tile < TILE_LEAST || !tile.is_power_of_two() || world % tile != 0 {
+                return Err(TilesUnfit::Side { axis });
+            }
+        }
+        if let Some(axis) = side
+            .iter()
+            .position(|&tile| wall < 1 || u64::from(wall) * 2 >= u64::from(tile))
+        {
+            return Err(TilesUnfit::Wall { axis });
+        }
+        Ok(Self { side, wall })
+    }
+
+    #[must_use]
+    pub const fn side(&self) -> [u32; 3] {
+        self.side
+    }
+
+    #[must_use]
+    pub const fn wall(&self) -> u32 {
+        self.wall
+    }
+
+    #[must_use]
+    pub fn unfit(&self, size: [u32; 3]) -> Option<TilesUnfit> {
+        Self::fitted(self.side, self.wall, size).err()
+    }
+
+    #[must_use]
+    pub fn lattice(&self, size: [u32; 3]) -> [u32; 3] {
+        let mut lattice = [1; 3];
+        for ((slot, side), tile) in lattice.iter_mut().zip(size).zip(self.side) {
+            *slot = (side / tile.max(1)).max(1);
+        }
+        lattice
+    }
+
+    #[must_use]
+    pub fn count(&self, size: [u32; 3]) -> u64 {
+        self.lattice(size)
+            .iter()
+            .map(|side| u64::from(*side))
+            .product()
+    }
+
+    #[must_use]
+    pub fn entries(&self, size: [u32; 3]) -> u64 {
+        self.count(size) * u64::from(BITS)
+    }
+
+    #[must_use]
+    pub fn holds(&self, point: [u32; 3]) -> bool {
+        self.side.iter().zip(point).any(|(&tile, at)| {
+            let local = at % tile.max(1);
+            local < self.wall || local >= tile.saturating_sub(self.wall)
+        })
+    }
+
+    #[must_use]
+    pub fn tile_of(&self, size: [u32; 3], point: [u32; 3]) -> u64 {
+        let lattice = self.lattice(size);
+        let at: Vec<u64> = point
+            .iter()
+            .zip(self.side)
+            .map(|(&cell, tile)| u64::from(cell / tile.max(1)))
+            .collect();
+        let x = at.first().copied().unwrap_or(0);
+        let y = at.get(1).copied().unwrap_or(0);
+        let z = at.get(2).copied().unwrap_or(0);
+        (z * u64::from(lattice[1]) + y) * u64::from(lattice[0]) + x
+    }
+
+    #[must_use]
+    pub fn walls(&self, size: [u32; 3]) -> u64 {
+        let whole: u64 = self.side.iter().map(|side| u64::from(*side)).product();
+        let inner: u64 = self
+            .side
+            .iter()
+            .map(|&side| u64::from(side).saturating_sub(2 * u64::from(self.wall)))
+            .product();
+        self.count(size) * (whole - inner)
+    }
+
+    fn touches_brick(&self, first: [u32; 3], brick: [u32; 3]) -> bool {
+        self.side
+            .iter()
+            .zip(first)
+            .zip(brick)
+            .any(|((&tile, first), brick)| {
+                let local = first % tile.max(1);
+                brick >= tile
+                    || local < self.wall
+                    || u64::from(local) + u64::from(brick) > u64::from(tile - self.wall)
+            })
+    }
+}
+
+pub const BITS: u32 = 32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Absorb {
     cells: [u32; 3],
+    tiles: Option<Tiles>,
 }
 
 impl Absorb {
@@ -41,7 +166,15 @@ impl Absorb {
         if cells[0] == 0 && cells[1] == 0 && cells[2] == 0 {
             None
         } else {
-            Some(Self { cells })
+            Some(Self { cells, tiles: None })
+        }
+    }
+
+    #[must_use]
+    pub const fn tiled(tiles: Tiles) -> Self {
+        Self {
+            cells: [0; 3],
+            tiles: Some(tiles),
         }
     }
 
@@ -51,7 +184,17 @@ impl Absorb {
     }
 
     #[must_use]
+    pub const fn tiles(&self) -> Option<Tiles> {
+        self.tiles
+    }
+
+    #[must_use]
     pub fn too_wide(&self, size: [u32; 3]) -> Option<usize> {
+        if let Some(tiles) = self.tiles {
+            return tiles.unfit(size).map(|unfit| match unfit {
+                TilesUnfit::Side { axis } | TilesUnfit::Wall { axis } => axis,
+            });
+        }
         self.cells
             .iter()
             .zip(size)
@@ -60,6 +203,9 @@ impl Absorb {
 
     #[must_use]
     pub fn holds(&self, size: [u32; 3], point: [u32; 3]) -> bool {
+        if let Some(tiles) = self.tiles {
+            return tiles.holds(point);
+        }
         self.cells
             .iter()
             .zip(size)
@@ -69,6 +215,9 @@ impl Absorb {
 
     #[must_use]
     pub fn shell(&self, size: [u32; 3]) -> u64 {
+        if let Some(tiles) = self.tiles {
+            return tiles.walls(size);
+        }
         let whole: u64 = size.iter().map(|side| u64::from(*side)).product();
         let inner: u64 = self
             .cells
@@ -112,12 +261,21 @@ pub fn shell_uniform(bricks: &Bricks, table: &[u32], absorb: Absorb) -> Vec<u32>
             brick / lattice[0] % lattice[1],
             brick / lattice[0] / lattice[1],
         ];
-        let touches = absorb.cells.iter().zip(point).zip(sides).zip(size).any(
-            |(((&cells, at), brick), side)| {
-                let first = at * brick;
-                cells > 0 && (first < cells || first + brick > side - cells)
-            },
-        );
+        let touches = match absorb.tiles {
+            Some(tiles) => {
+                let mut first = point;
+                for (slot, brick) in first.iter_mut().zip(sides) {
+                    *slot *= brick;
+                }
+                tiles.touches_brick(first, sides)
+            }
+            None => absorb.cells.iter().zip(point).zip(sides).zip(size).any(
+                |(((&cells, at), brick), side)| {
+                    let first = at * brick;
+                    cells > 0 && (first < cells || first + brick > side - cells)
+                },
+            ),
+        };
         if touches {
             found.push(brick);
         }
@@ -671,7 +829,14 @@ fn shell_point(
     Ok(point)
 }
 
-pub fn absorb_dense(dense: &Dense, absorb: Absorb) -> Result<(Vec<u32>, Groups), LaneError> {
+pub fn absorb_dense(
+    dense: &Dense,
+    absorb: Absorb,
+    firsts: u32,
+) -> Result<(Vec<u32>, Groups), LaneError> {
+    if let Some(tiles) = absorb.tiles {
+        return tiles_dense(dense, tiles, firsts);
+    }
     let subgroup = dense.subgroup;
     let octs = dense.octs();
     let size = dense.size();
@@ -813,7 +978,14 @@ fn value_place(
     }
 }
 
-pub fn absorb_sparse(bricks: &Bricks, absorb: Absorb) -> Result<(Vec<u32>, Groups), LaneError> {
+pub fn absorb_sparse(
+    bricks: &Bricks,
+    absorb: Absorb,
+    firsts: u32,
+) -> Result<(Vec<u32>, Groups), LaneError> {
+    if let Some(tiles) = absorb.tiles {
+        return tiles_sparse(bricks, tiles, firsts);
+    }
     let subgroup = bricks.subgroup();
     let size = {
         let grid = bricks.grid();
@@ -1216,4 +1388,354 @@ pub fn clear_sparse(bricks: &Bricks, binding: u32) -> Result<Vec<u32>, LaneError
         })
     })?;
     kernel.finish()
+}
+
+const ATOMIC_U_MIN: u16 = 237;
+
+fn not(kernel: &mut Kernel<U32>, value: Id) -> Result<Id, LaneError> {
+    let kind = kernel.module().type_bool()?;
+    Ok(kernel.module().unary(LOGICAL_NOT, kind, value)?)
+}
+
+fn always(kernel: &mut Kernel<U32>, yes: bool) -> Result<Id, LaneError> {
+    let none = con(kernel, 0)?;
+    if yes {
+        truth(kernel, op::I_EQUAL, none, none)
+    } else {
+        below(kernel, none, none)
+    }
+}
+
+fn any_of(kernel: &mut Kernel<U32>, held: Option<Id>, here: Id) -> Result<Id, LaneError> {
+    match held {
+        None => Ok(here),
+        Some(before) => either(kernel, before, here),
+    }
+}
+
+/// The frame the walls take their entries at: the device's frame counter,
+/// which the frame's first pass moved to the frame being stepped, plus one,
+/// since the cells the walls look at are those of the frame that ends.
+fn frame_now(kernel: &mut Kernel<U32>) -> Result<Id, LaneError> {
+    let counter = head(kernel, PARAMS, 0)?;
+    let one = con(kernel, 1)?;
+    add(kernel, counter, one)
+}
+
+/// True when `cell` lies in the wall of its tile on any axis.
+fn in_walls(kernel: &mut Kernel<U32>, tiles: Tiles, cell: [Id; 3]) -> Result<Id, LaneError> {
+    let mut held = None;
+    for (&side, at) in tiles.side.iter().zip(cell) {
+        let local = low(kernel, at, side)?;
+        let near = con(kernel, tiles.wall)?;
+        let low_side = below(kernel, local, near)?;
+        let far = con(kernel, side - tiles.wall)?;
+        let inside = below(kernel, local, far)?;
+        let high_side = not(kernel, inside)?;
+        let here = either(kernel, low_side, high_side)?;
+        held = Some(any_of(kernel, held, here)?);
+    }
+    held.map_or_else(|| always(kernel, false), Ok)
+}
+
+/// True when either cell of the oct along some axis lies in a wall; an oct
+/// never straddles two tiles, since every tile side is even.
+fn oct_in_walls(kernel: &mut Kernel<U32>, tiles: Tiles, oct: [Id; 3]) -> Result<Id, LaneError> {
+    let mut held = None;
+    for (&side, at) in tiles.side.iter().zip(oct) {
+        let first = shl(kernel, at, 1)?;
+        let local = low(kernel, first, side)?;
+        let near = con(kernel, tiles.wall)?;
+        let low_side = below(kernel, local, near)?;
+        let far = con(kernel, side - tiles.wall - 1)?;
+        let inside = below(kernel, local, far)?;
+        let high_side = not(kernel, inside)?;
+        let here = either(kernel, low_side, high_side)?;
+        held = Some(any_of(kernel, held, here)?);
+    }
+    held.map_or_else(|| always(kernel, false), Ok)
+}
+
+/// The first entry of the oct's tile: tiles numbered x fastest, then y, then
+/// z, each holding one entry a bit.
+fn tile_base(
+    kernel: &mut Kernel<U32>,
+    tiles: Tiles,
+    size: [u32; 3],
+    oct: [Id; 3],
+) -> Result<Id, LaneError> {
+    let lattice = tiles.lattice(size);
+    let mut at = oct;
+    for (slot, side) in at.iter_mut().zip(tiles.side) {
+        *slot = shr(kernel, *slot, side.trailing_zeros() - 1)?;
+    }
+    let layer = shl(kernel, at[2], lattice[1].trailing_zeros())?;
+    let row = add(kernel, layer, at[1])?;
+    let lifted = shl(kernel, row, lattice[0].trailing_zeros())?;
+    let tile = add(kernel, lifted, at[0])?;
+    shl(kernel, tile, BITS.trailing_zeros())
+}
+
+/// Zeroes every plane of the oct's wall cells, and answers whether a word
+/// changed and the bits set in any wall cell of the oct before it was zeroed.
+fn walled_oct<F>(
+    kernel: &mut Kernel<U32>,
+    tiles: Tiles,
+    (oct, planes): ([Id; 3], u32),
+    mut address: F,
+) -> Result<(Id, Id), LaneError>
+where
+    F: FnMut(&mut Kernel<U32>, [Id; 3], u32, u32) -> Result<(Windows, Id), LaneError>,
+{
+    let mut changed = con(kernel, 0)?;
+    let mut seen = con(kernel, 0)?;
+    for corner in 0..8 {
+        let cell = corner_of(kernel, oct, corner)?;
+        let wall = in_walls(kernel, tiles, cell)?;
+        for plane in 0..planes {
+            let (windows, at) = address(kernel, cell, corner, plane)?;
+            let word = state_load(kernel, windows, at)?;
+            let none = con(kernel, 0)?;
+            let set = truth(kernel, op::I_NOT_EQUAL, word, none)?;
+            let hit = both(kernel, wall, set)?;
+            lane_if(kernel, hit, |kernel| {
+                let zero = con(kernel, 0)?;
+                state_store(kernel, windows, at, zero)
+            })?;
+            let one = counted(kernel, hit)?;
+            changed = num(kernel, op::BITWISE_OR, changed, one)?;
+            let kept = pick(kernel, wall, word, none)?;
+            seen = num(kernel, op::BITWISE_OR, seen, kept)?;
+        }
+    }
+    Ok((changed, seen))
+}
+
+/// Lowers the entry of every bit set in `seen` to `frame`.
+fn recorded(
+    kernel: &mut Kernel<U32>,
+    firsts: u32,
+    base: Id,
+    seen: Id,
+    frame: Id,
+) -> Result<(), LaneError> {
+    let none = con(kernel, 0)?;
+    let any = truth(kernel, op::I_NOT_EQUAL, seen, none)?;
+    lane_if(kernel, any, |kernel| {
+        let uint = kernel.index_type();
+        let nothing = con(kernel, 0)?;
+        kernel.repeat_rolled(BITS, uint, nothing, |kernel, carried, bit| {
+            let shifted = num(kernel, op::SHIFT_RIGHT_LOGICAL, seen, bit)?;
+            let one = con(kernel, 1)?;
+            let low_bit = bits_and(kernel, shifted, one)?;
+            let none = con(kernel, 0)?;
+            let on = truth(kernel, op::I_NOT_EQUAL, low_bit, none)?;
+            lane_if(kernel, on, |kernel| {
+                let at = add(kernel, base, bit)?;
+                let held = kernel.atomic_load_at(firsts, at)?;
+                let sooner = below(kernel, frame, held)?;
+                lane_if(kernel, sooner, |kernel| {
+                    let pointer = kernel.element_pointer_to(firsts, at)?;
+                    let element = kernel.element();
+                    let scope = kernel.module().scope(Scope::Device)?;
+                    let semantics = kernel.module().memory_semantics(MemorySemantics::None)?;
+                    kernel.module().atomic(
+                        ATOMIC_U_MIN,
+                        element,
+                        pointer,
+                        scope,
+                        semantics,
+                        frame,
+                    )?;
+                    Ok(())
+                })
+            })?;
+            Ok(carried)
+        })?;
+        Ok(())
+    })
+}
+
+fn tiles_dense(dense: &Dense, tiles: Tiles, firsts: u32) -> Result<(Vec<u32>, Groups), LaneError> {
+    let subgroup = dense.subgroup;
+    let octs = dense.octs();
+    let size = dense.size();
+    let units: u64 = octs.iter().map(|side| u64::from(*side)).product();
+    let total = u32::try_from(units).map_err(|_| LaneError::NoMapping {
+        lanes: u32::MAX,
+        width: subgroup,
+    })?;
+    let (trips, groups) = trips_of(units, subgroup);
+    let cells = u32::try_from(dense.grid.cells()).unwrap_or(u32::MAX);
+    let bindings = dense.windows.bindings().max(firsts + 1);
+    let mut kernel = Kernel::<U32>::new(Shape::new(subgroup, subgroup, bindings))?;
+    let uint = kernel.index_type();
+    let frame = frame_now(&mut kernel)?;
+    let at = lane_at(&mut kernel, subgroup)?;
+    let per = con(&mut kernel, trips)?;
+    let begin = mul(&mut kernel, at, per)?;
+    let nothing = con(&mut kernel, 0)?;
+    kernel.repeat_rolled(trips, uint, nothing, |kernel, carried, counter| {
+        let lane = add(kernel, begin, counter)?;
+        let bound = con(kernel, total)?;
+        let valid = below(kernel, lane, bound)?;
+        lane_if(kernel, valid, |kernel| {
+            let x = low(kernel, lane, octs[0])?;
+            let rest = shr(kernel, lane, octs[0].trailing_zeros())?;
+            let y = low(kernel, rest, octs[1])?;
+            let z = shr(kernel, rest, octs[1].trailing_zeros())?;
+            let oct = [x, y, z];
+            let near = oct_in_walls(kernel, tiles, oct)?;
+            lane_if(kernel, near, |kernel| {
+                let windows = dense.windows;
+                let (changed, seen) = walled_oct(
+                    kernel,
+                    tiles,
+                    (oct, dense.planes),
+                    |kernel, cell, _, plane| {
+                        let index = dense_index(kernel, size, cell)?;
+                        let lift = con(kernel, plane.wrapping_mul(cells))?;
+                        Ok((windows, add(kernel, index, lift)?))
+                    },
+                )?;
+                let base = tile_base(kernel, tiles, size, oct)?;
+                recorded(kernel, firsts, base, seen, frame)?;
+                let none = con(kernel, 0)?;
+                let woke = truth(kernel, op::I_NOT_EQUAL, changed, none)?;
+                lane_if(kernel, woke, |kernel| {
+                    wake_dense(kernel, dense, oct)?;
+                    let earlier = back_one(kernel, oct, octs)?;
+                    wake_dense(kernel, dense, earlier)
+                })
+            })
+        })?;
+        Ok(carried)
+    })?;
+    Ok((kernel.finish()?, Groups::Fixed(groups)))
+}
+
+fn brick_in_walls(
+    kernel: &mut Kernel<U32>,
+    tiles: Tiles,
+    origin: [Id; 3],
+    sides: [u32; 3],
+) -> Result<Id, LaneError> {
+    if tiles
+        .side
+        .iter()
+        .zip(sides)
+        .any(|(&tile, brick)| brick >= tile)
+    {
+        return always(kernel, true);
+    }
+    let mut held = None;
+    for ((&tile, first), brick) in tiles.side.iter().zip(origin).zip(sides) {
+        let local = low(kernel, first, tile)?;
+        let near = con(kernel, tiles.wall)?;
+        let low_side = below(kernel, local, near)?;
+        let reach = con(kernel, brick)?;
+        let last = add(kernel, local, reach)?;
+        let far = con(kernel, tile - tiles.wall + 1)?;
+        let inside = below(kernel, last, far)?;
+        let high_side = not(kernel, inside)?;
+        let here = either(kernel, low_side, high_side)?;
+        held = Some(any_of(kernel, held, here)?);
+    }
+    held.map_or_else(|| always(kernel, false), Ok)
+}
+
+fn tiles_sparse(
+    bricks: &Bricks,
+    tiles: Tiles,
+    firsts: u32,
+) -> Result<(Vec<u32>, Groups), LaneError> {
+    let subgroup = bricks.subgroup();
+    let size = {
+        let grid = bricks.grid();
+        [grid.wide, grid.deep, grid.tall]
+    };
+    let sides = bricks.sides();
+    let table = bricks.table();
+    let windows = bricks.windows();
+    let cells = u32::try_from(bricks.cells()).unwrap_or(u32::MAX);
+    let planes = bricks.planes();
+    let bindings = bricks.bindings().max(firsts + 1);
+    let mut kernel = Kernel::<U32>::new(Shape::new(subgroup, subgroup, bindings))?;
+    let uint = kernel.index_type();
+    let frame = frame_now(&mut kernel)?;
+    let lane = tiled_brick(&mut kernel, bricks)?;
+    let count = con(&mut kernel, bricks.count())?;
+    let inside = below(&mut kernel, lane, count)?;
+    let none = con(&mut kernel, 0)?;
+    let brick = pick(&mut kernel, inside, lane, none)?;
+    let point = brick_point(&mut kernel, bricks, brick)?;
+    let mut origin = point;
+    for (slot, side) in origin.iter_mut().zip(sides) {
+        *slot = shl(&mut kernel, *slot, side.trailing_zeros())?;
+    }
+    let touches = brick_in_walls(&mut kernel, tiles, origin, sides)?;
+    let four = con(&mut kernel, ENTRY as u32)?;
+    let entry_at = mul(&mut kernel, brick, four)?;
+    let entry = kernel.load_at(table, entry_at)?;
+    let uniform = con(&mut kernel, UNIFORM)?;
+    let held = truth(&mut kernel, op::I_NOT_EQUAL, entry, uniform)?;
+    let looked = both(&mut kernel, inside, touches)?;
+    let stepped = both(&mut kernel, looked, held)?;
+    lane_if(&mut kernel, stepped, |kernel| {
+        let per = con(kernel, cells)?;
+        let base = mul(kernel, entry, per)?;
+        let nothing = con(kernel, 0)?;
+        kernel.repeat_rolled(
+            bricks.per_block(),
+            uint,
+            nothing,
+            |kernel, carried, local| {
+                let Inside { oct, local } = brick_oct(kernel, bricks, point, local)?;
+                let near = oct_in_walls(kernel, tiles, oct)?;
+                lane_if(kernel, near, |kernel| {
+                    let (changed, seen) = walled_oct(
+                        kernel,
+                        tiles,
+                        (oct, u32::try_from(planes).unwrap_or(1)),
+                        |kernel, _, corner, plane| {
+                            let offset = brick_offset(kernel, bricks, local, corner)?;
+                            let within = add(kernel, base, offset)?;
+                            let lift = con(kernel, bricks.plane_start(plane as usize))?;
+                            Ok((windows, add(kernel, within, lift)?))
+                        },
+                    )?;
+                    let first = tile_base(kernel, tiles, size, oct)?;
+                    recorded(kernel, firsts, first, seen, frame)?;
+                    let none = con(kernel, 0)?;
+                    let woke = truth(kernel, op::I_NOT_EQUAL, changed, none)?;
+                    lane_if(kernel, woke, |kernel| {
+                        wake_sparse(kernel, bricks, oct)?;
+                        let octs = Solid::blocks(bricks.grid());
+                        let earlier = back_one(kernel, oct, octs)?;
+                        wake_sparse(kernel, bricks, earlier)
+                    })
+                })?;
+                Ok(carried)
+            },
+        )?;
+        Ok(())
+    })?;
+    let not_held = not(&mut kernel, held)?;
+    let still = both(&mut kernel, looked, not_held)?;
+    lane_if(&mut kernel, still, |kernel| {
+        let mut any = con(kernel, 0)?;
+        for plane in 0..planes {
+            let at = value_place(kernel, bricks, brick, plane)?;
+            let value = kernel.load_at(table, at)?;
+            any = num(kernel, op::BITWISE_OR, any, value)?;
+        }
+        let none = con(kernel, 0)?;
+        let set = truth(kernel, op::I_NOT_EQUAL, any, none)?;
+        lane_if(kernel, set, |kernel| {
+            let flag = con(kernel, LOST as u32)?;
+            let one = con(kernel, 1)?;
+            kernel.store_at(bricks.slots(), flag, one)
+        })
+    })?;
+    Ok((kernel.finish()?, bricks.lane_groups()))
 }
