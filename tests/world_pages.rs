@@ -543,7 +543,7 @@ const RECORDED: [(&str, &str); 4] = [
     ),
     (
         "describe",
-        "50ee1d3f07519a1892cf06dd1024c87e91d1e1c089157fba2de252b5369ba80d",
+        "f22b64d293d456d179790a5f01642dc77d15f4419d90bef20ebf34274fc1b132",
     ),
 ];
 

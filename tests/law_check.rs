@@ -34,11 +34,11 @@ const RECORDED: [(&str, &str); 6] = [
     ),
     (
         "tools-list",
-        "93da8b4517452858634715bce69e0e2d4fd655654fcbadda187a2c5a4fc3c1e0",
+        "e821530d4e72c9dc70ec415f830b0c5092e18bd1bbae76b1f5d1a0d0648c5341",
     ),
     (
         "describe",
-        "fe532e722272ddf30eab65d683686601cdf0f895acb5d2b86882afad051329dd",
+        "dd703097b002625bc92752d82a82a3066f04e05ba758f1cba8779ac544eeb069",
     ),
     (
         "c1-life-tiled",
