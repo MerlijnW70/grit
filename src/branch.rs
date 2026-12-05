@@ -450,6 +450,7 @@ pub struct World<'host> {
     clearer: Clearer,
     absorbed: Option<Absorbed>,
     survey: Option<survey::Survey>,
+    tail: Option<survey::Tail>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -510,7 +511,11 @@ fn absorbing(
 fn bound_of(
     scanner: &read::Scanner,
     sizes: &[usize],
-    (absorbed, survey): (Option<Absorbed>, Option<survey::Survey>),
+    (absorbed, survey, tail): (
+        Option<Absorbed>,
+        Option<survey::Survey>,
+        Option<survey::Tail>,
+    ),
 ) -> Vec<usize> {
     let mut bound = scanner.bound(sizes);
     bound.push(Clearer::words());
@@ -520,7 +525,19 @@ fn bound_of(
     if let Some(survey) = survey {
         bound.push(survey.words());
     }
+    if let Some(tail) = tail {
+        bound.push(tail.words());
+    }
     bound
+}
+
+/// The plane current at even and at odd frames: the first pair of a law
+/// made with `alternate`, plane 0 for any other world.
+fn current_planes(rule: &Stepper) -> [u32; 2] {
+    match rule {
+        Stepper::Law(law, _) => [law.current(0), law.current(1)].map(|plane| plane.unwrap_or(0)),
+        Stepper::Named(_) => [0; 2],
+    }
 }
 
 fn absorbed_of(absorb: Option<Absorb>, size: [u32; 3], sizes: &[usize]) -> Option<Absorbed> {
@@ -730,6 +747,9 @@ impl<'host> World<'host> {
         }
         if let Some(tiles) = absorb.and_then(|absorb| absorb.tiles()) {
             admitted.push(survey::words_for(tiles, size));
+            if tiles.tail().is_some() {
+                admitted.push(survey::tail_words_for(tiles, size));
+            }
         }
         host.limits()
             .admits_on(&admitted, None, host.heap())
@@ -738,6 +758,14 @@ impl<'host> World<'host> {
             Some(held) => survey::Source::Sparse(held),
             None => survey::Source::Dense(rule.windows(&plan)),
         };
+        let current = current_planes(&rule)
+            .map(|plane| survey::plane_words(pool, grid.cells(), plane))
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        let current = [
+            current.first().copied().unwrap_or_default(),
+            current.get(1).copied().unwrap_or_default(),
+        ];
         let source = match pool {
             Some(held) => read::Source::Sparse(held),
             None => read::Source::Dense(rule.windows(&plan)),
@@ -787,11 +815,38 @@ impl<'host> World<'host> {
             }
             _ => None,
         };
+        let tiles = absorb.and_then(|absorb| absorb.tiles());
+        let tail = match (tiles, tiles.and_then(|tiles| tiles.tail()), absorbed) {
+            (Some(tiles), Some(slots), Some(absorbed)) => {
+                let (tail, modules) = survey::tailer(
+                    plan.subgroup,
+                    (absorbed.binding + 2, slots),
+                    (size, tiles),
+                    surveyed,
+                    current,
+                )?;
+                for (module, groups) in modules {
+                    passes.push(module);
+                    stages.push(vec![Groups::Fixed(groups)]);
+                    if let Some(held) = back.as_mut() {
+                        held.push(vec![Groups::Fixed(0)]);
+                    }
+                }
+                Some(tail)
+            }
+            _ => None,
+        };
         let modules: Vec<&[u32]> = passes.iter().map(Vec::as_slice).collect();
         let mut live = host
-            .resident(&bound_of(&scanner, &sizes, (absorbed, survey)), &modules)
+            .resident(
+                &bound_of(&scanner, &sizes, (absorbed, survey, tail)),
+                &modules,
+            )
             .map_err(built_from(&rule))?;
         filled(&mut live, absorbed, None)?;
+        if let Some(tail) = tail {
+            survey::tail_filled(&mut live, tail, &[])?;
+        }
         Ok(Self {
             host,
             rule,
@@ -814,6 +869,7 @@ impl<'host> World<'host> {
             clearer,
             absorbed,
             survey,
+            tail,
         })
     }
 
@@ -1033,6 +1089,14 @@ impl<'host> World<'host> {
         if !edge.absorbed.is_empty() {
             filled(&mut world.live, world.absorbed, Some(&edge.absorbed))?;
         }
+        if !edge.tail.is_empty() {
+            let Some(tail) = world.tail else {
+                return Err(Box::new(Refused::Malformed {
+                    what: "tail words were given for a world whose tiles have no tail".to_owned(),
+                }));
+            };
+            survey::tail_filled(&mut world.live, tail, &edge.tail)?;
+        }
         world.reseed()?;
         world.frame = image.frame;
         world
@@ -1204,6 +1268,7 @@ impl<'host> World<'host> {
         Ok(format::Edge {
             absorb: self.absorb,
             absorbed: self.absorbed()?.unwrap_or_default(),
+            tail: self.tail_kept()?,
         })
     }
 

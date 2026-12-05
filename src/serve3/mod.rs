@@ -1599,16 +1599,16 @@ impl<'host> Server<'host> {
                 image: None,
             },
             None => journal::Snap {
-                sum: journal::snap_sum(&image, &edge.absorbed),
+                sum: journal::snap_sum(&image, &edge.absorbed, &edge.tail),
                 frame,
                 made,
                 image: Some(image),
             },
         };
-        let absorbed = if keep.is_some() {
-            Vec::new()
+        let (absorbed, tail) = if keep.is_some() {
+            (Vec::new(), Vec::new())
         } else {
-            edge.absorbed
+            (edge.absorbed, edge.tail)
         };
         let sum = snap.sum;
         let cost = self.since(began);
@@ -1625,6 +1625,7 @@ impl<'host> Server<'host> {
         let mut ledger = held.ledger.clone();
         ledger.rebase(Arc::new(snap), cost);
         ledger.absorbed_at_base(absorbed);
+        ledger.tail_at_base(tail);
         if let Some(Err(why)) = keep.as_ref().map(|keep| keep.begin(number, &ledger)) {
             self.book.release(Some(sum));
             return Ok(Some(text(&format!(
@@ -2257,6 +2258,7 @@ pub fn image_shaped(
 fn world_bytes(_: &Host, live: &Live<'_>) -> u64 {
     let entries = live.world.absorbed_words();
     let records = live.world.survey_words();
+    let ring = live.world.tail_words();
     let held_words: Vec<usize> = live
         .world
         .sizes()
@@ -2264,6 +2266,7 @@ fn world_bytes(_: &Host, live: &Live<'_>) -> u64 {
         .copied()
         .chain((entries > 0).then_some(entries))
         .chain((records > 0).then_some(records))
+        .chain((ring > 0).then_some(ring))
         .collect();
     budget::world_cost(&held_words)
 }

@@ -169,6 +169,7 @@ pub struct Ledger {
     pub law: Option<Arc<str>>,
     pub absorb: Option<Absorb>,
     base_absorbed: Option<Arc<Vec<u32>>>,
+    base_tail: Option<Arc<Vec<u32>>>,
     pub entries: Vec<Entry>,
     pub frame: u32,
     recorded: Vec<Duration>,
@@ -187,6 +188,7 @@ impl Ledger {
             law: None,
             absorb: None,
             base_absorbed: None,
+            base_tail: None,
             entries: Vec::new(),
             frame: 0,
             recorded: Vec::new(),
@@ -206,6 +208,7 @@ impl Ledger {
             law: None,
             absorb: None,
             base_absorbed: None,
+            base_tail: None,
             entries: Vec::new(),
             recorded: Vec::new(),
             costs: Vec::new(),
@@ -226,12 +229,23 @@ impl Ledger {
         self.base_absorbed = (!absorbed.is_empty()).then(|| Arc::new(absorbed));
     }
 
+    /// Keeps the ring of the tiles' tail as the base holds it, for a base
+    /// held in memory.
+    pub fn tail_at_base(&mut self, tail: Vec<u32>) {
+        self.base_tail = (!tail.is_empty()).then(|| Arc::new(tail));
+    }
+
     #[must_use]
     pub fn base_edge(&self) -> Edge {
         Edge {
             absorb: self.absorb,
             absorbed: self
                 .base_absorbed
+                .as_ref()
+                .map(|held| held.as_ref().clone())
+                .unwrap_or_default(),
+            tail: self
+                .base_tail
                 .as_ref()
                 .map(|held| held.as_ref().clone())
                 .unwrap_or_default(),
@@ -701,6 +715,7 @@ impl Keep {
                 Some(tiles) => {
                     let mut shape = tiles.side().to_vec();
                     shape.push(tiles.wall());
+                    shape.extend(tiles.tail());
                     record(&mut words, (TILES, shape));
                 }
                 None => record(&mut words, (ABSORB, absorb.cells().to_vec())),
@@ -904,8 +919,17 @@ impl Keep {
         if ledger.absorb.is_none()
             && let Some((TILES, payload)) = records.next()
         {
-            let [x, y, z, wall] = <[u32; 4]>::try_from(payload).ok()?;
-            ledger.absorb = Some(Absorb::tiled(Tiles::new([x, y, z], wall)));
+            let (shape, tail) = match payload {
+                [x, y, z, wall] => ([*x, *y, *z], (*wall, None)),
+                [x, y, z, wall, tail] => ([*x, *y, *z], (*wall, Some(*tail))),
+                _ => return None,
+            };
+            let tiles = Tiles::new(shape, tail.0);
+            let tiles = match tail.1 {
+                None => tiles,
+                Some(slots) => tiles.with_tail(slots)?,
+            };
+            ledger.absorb = Some(Absorb::tiled(tiles));
             index += 1;
             ahead = records.at;
         }
@@ -1201,7 +1225,8 @@ pub fn priced_with(
         }
         Entry::Step(frames) | Entry::Back(frames) => {
             let cells = super::tools::frame_cells(made.size, bricks)
-                .saturating_add(super::tools::absorb_cells(made.size, absorb, bricks));
+                .saturating_add(super::tools::absorb_cells(made.size, absorb, bricks))
+                .saturating_add(super::tools::tail_records(made.size, absorb));
             super::tools::frames_cost(cells, *frames)
         }
         Entry::Params(params) => super::law::params_cost(params.len()),
@@ -1279,14 +1304,14 @@ fn entry_of(tag: u32, payload: &[u32]) -> Option<(Entry, Duration)> {
 }
 
 #[must_use]
-pub fn snap_sum(image: &Image, absorbed: &[u32]) -> [u8; 32] {
+pub fn snap_sum(image: &Image, absorbed: &[u32], tail: &[u32]) -> [u8; 32] {
     let sum = state_of(image);
-    if absorbed.is_empty() {
+    if absorbed.is_empty() && tail.is_empty() {
         return sum;
     }
     let mut hash = Sha256::new();
     hash.update(&sum);
-    for chunk in absorbed.chunks(1 << 14) {
+    for chunk in absorbed.chunks(1 << 14).chain(tail.chunks(1 << 14)) {
         let bytes: Vec<u8> = chunk.iter().flat_map(|word| word.to_le_bytes()).collect();
         hash.update(&bytes);
     }

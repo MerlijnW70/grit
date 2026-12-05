@@ -2,17 +2,30 @@ use crate::layout::Windows;
 use crate::live;
 use crate::resident::Resident;
 
+use super::survey::Tail;
 use super::{Absorbed, Failed, Refused, World, bound_of, built_from};
+
+/// The words of the ring copied at a time.
+const RING_CHUNK: usize = 1 << 22;
 
 fn copied(
     from: &mut Resident<'_>,
     into: &mut Resident<'_>,
-    (sizes, absorbed): (&[usize], Option<Absorbed>),
+    (sizes, absorbed, tail): (&[usize], Option<Absorbed>, Option<Tail>),
     reach: Option<(Windows, usize)>,
 ) -> Result<(), Failed> {
     if let Some(absorbed) = absorbed {
         let held = from.read(absorbed.binding, absorbed.words)?;
         into.write(absorbed.binding, &held)?;
+    }
+    if let Some(tail) = tail {
+        let mut at = 0;
+        while at < tail.words() {
+            let run = RING_CHUNK.min(tail.words() - at);
+            let held = from.read_at(tail.binding, at, run)?;
+            into.write_at(tail.binding, at, &held)?;
+            at += run;
+        }
     }
     let windows = reach.map(|(windows, _)| windows);
     for (binding, &words) in sizes.iter().enumerate() {
@@ -41,7 +54,11 @@ impl<'host> World<'host> {
         let mut live = self
             .host
             .resident(
-                &bound_of(&self.scanner, &self.sizes, (self.absorbed, self.survey)),
+                &bound_of(
+                    &self.scanner,
+                    &self.sizes,
+                    (self.absorbed, self.survey, self.tail),
+                ),
                 &modules,
             )
             .map_err(built_from(&self.rule))?;
@@ -49,7 +66,7 @@ impl<'host> World<'host> {
         copied(
             &mut self.live,
             &mut live,
-            (&self.sizes, self.absorbed),
+            (&self.sizes, self.absorbed, self.tail),
             reach,
         )?;
         Ok(Self {
@@ -74,6 +91,7 @@ impl<'host> World<'host> {
             clearer: self.clearer,
             absorbed: self.absorbed,
             survey: self.survey,
+            tail: self.tail,
         })
     }
 
@@ -101,7 +119,7 @@ impl<'host> World<'host> {
         copied(
             &mut from.live,
             &mut self.live,
-            (&self.sizes, self.absorbed),
+            (&self.sizes, self.absorbed, self.tail),
             reach,
         )?;
         self.params.clone_from(&from.params);

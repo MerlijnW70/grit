@@ -39,10 +39,14 @@ pub const TILE_MOST: u32 = 1 << 10;
 
 pub const NEVER: u32 = u32::MAX;
 
+/// The most frames the ring of a world with tiles keeps.
+pub const TAIL_MOST: u32 = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tiles {
     side: [u32; 3],
     wall: u32,
+    tail: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +58,32 @@ pub enum TilesUnfit {
 impl Tiles {
     #[must_use]
     pub const fn new(side: [u32; 3], wall: u32) -> Self {
-        Self { side, wall }
+        Self {
+            side,
+            wall,
+            tail: 0,
+        }
+    }
+
+    /// The same tiles, recording the tiles read of each of the last `tail`
+    /// frames into a ring on the device; `None` when `tail` is not 1 to
+    /// [`TAIL_MOST`].
+    #[must_use]
+    pub const fn with_tail(self, tail: u32) -> Option<Self> {
+        if tail < 1 || tail > TAIL_MOST {
+            return None;
+        }
+        Some(Self { tail, ..self })
+    }
+
+    /// The frames the ring keeps, if the tiles have one.
+    #[must_use]
+    pub const fn tail(&self) -> Option<u32> {
+        if self.tail == 0 {
+            None
+        } else {
+            Some(self.tail)
+        }
     }
 
     pub fn fitted(side: [u32; 3], wall: u32, size: [u32; 3]) -> Result<Self, TilesUnfit> {
@@ -69,7 +98,11 @@ impl Tiles {
         {
             return Err(TilesUnfit::Wall { axis });
         }
-        Ok(Self { side, wall })
+        Ok(Self {
+            side,
+            wall,
+            tail: 0,
+        })
     }
 
     #[must_use]

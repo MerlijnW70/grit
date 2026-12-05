@@ -22,6 +22,7 @@ pub const DENSE: [u8; 4] = *b"DENS";
 pub const SUM: [u8; 4] = *b"SUM ";
 pub const ABSORB: [u8; 4] = *b"ABSB";
 pub const TILES: [u8; 4] = *b"TILE";
+pub const TAIL: [u8; 4] = *b"TAIL";
 
 const TILES_HEAD: usize = 4;
 
@@ -29,6 +30,10 @@ const TILES_HEAD: usize = 4;
 pub struct Edge {
     pub absorb: Option<Absorb>,
     pub absorbed: Vec<u32>,
+    /// The ring of a world whose tiles keep a tail: one stamp a slot, then
+    /// the records of every tile and bit a slot; empty for a ring that
+    /// holds no frame.
+    pub tail: Vec<u32>,
 }
 
 impl Edge {
@@ -37,6 +42,7 @@ impl Edge {
         Self {
             absorb,
             absorbed: Vec::new(),
+            tail: Vec::new(),
         }
     }
 }
@@ -575,6 +581,20 @@ pub fn encode<W: Write>(image: &Image, out: W) -> io::Result<(W, u64)> {
 }
 
 pub fn encode_with<W: Write>(image: &Image, edge: &Edge, out: W) -> io::Result<(W, u64)> {
+    let tiles = edge.absorb.and_then(|absorb| absorb.tiles());
+    let kept = tiles
+        .and_then(|tiles| Some((tiles.tail()?, tiles.count(image.size))))
+        .map(|(slots, count)| crate::branch::survey::tail_kept_words(slots, count));
+    if kept.unwrap_or(0) != edge.tail.len() as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "the tiles' ring keeps {} words, and {} were given",
+                kept.unwrap_or(0),
+                edge.tail.len()
+            ),
+        ));
+    }
     if let Some(tiles) = edge.absorb.and_then(|absorb| absorb.tiles())
         && tiles.entries(image.size) != edge.absorbed.len() as u64
     {
@@ -624,6 +644,12 @@ pub fn encode_with<W: Write>(image: &Image, edge: &Edge, out: W) -> io::Result<(
                 words.push(tiles.wall());
                 words.extend_from_slice(&edge.absorbed);
                 sealing.section(TILES, &words)?;
+                if let Some(slots) = tiles.tail() {
+                    let mut words = Vec::with_capacity(1 + edge.tail.len());
+                    words.push(slots);
+                    words.extend_from_slice(&edge.tail);
+                    sealing.section(TAIL, &words)?;
+                }
             }
             None => sealing.section(ABSORB, &absorb.cells())?,
         }
@@ -874,10 +900,46 @@ fn tiled(header: &Header, sections: &mut Vec<([u8; 4], Vec<u32>)>) -> Result<Edg
     if absorbed.len() as u64 != wanted {
         return Err(sized("absorbed entries", wanted, absorbed.len() as u64));
     }
+    let (tiles, tail) = tailed(header, sections, tiles)?;
     Ok(Edge {
         absorb: Some(Absorb::tiled(tiles)),
         absorbed,
+        tail,
     })
+}
+
+/// The `TAIL` section, which follows `TILE` when the tiles keep a tail:
+/// the frames the ring keeps, then its stamps and slots.
+fn tailed(
+    header: &Header,
+    sections: &mut Vec<([u8; 4], Vec<u32>)>,
+    tiles: Tiles,
+) -> Result<(Tiles, Vec<u32>), Refused> {
+    let Some(at) = sections.iter().position(|(tag, _)| *tag == TAIL) else {
+        return Ok((tiles, Vec::new()));
+    };
+    if at != 1 {
+        return Err(malformed(
+            "the tail section comes right after the tiles section",
+        ));
+    }
+    let (_, mut payload) = sections.remove(at);
+    if payload.is_empty() {
+        return Err(sized("tail", 1, 0));
+    }
+    let kept = payload.split_off(1);
+    let slots = payload.first().copied().unwrap_or_default();
+    let tiles = tiles.with_tail(slots).ok_or_else(|| {
+        malformed(format!(
+            "a tail of {slots} frames is not 1 to {}",
+            crate::border::TAIL_MOST
+        ))
+    })?;
+    let wanted = crate::branch::survey::tail_kept_words(slots, tiles.count(header.size));
+    if kept.len() as u64 != wanted {
+        return Err(sized("tail words", wanted, kept.len() as u64));
+    }
+    Ok((tiles, kept))
 }
 
 fn absorbed(
@@ -913,7 +975,7 @@ fn judged(
 ) -> Result<(Image, Edge), Refused> {
     if let Some((tag, _)) = sections
         .iter()
-        .find(|(tag, _)| ![RULE, LAW, TABLE, POOL, DENSE, ABSORB, TILES].contains(tag))
+        .find(|(tag, _)| ![RULE, LAW, TABLE, POOL, DENSE, ABSORB, TILES, TAIL].contains(tag))
     {
         return Err(Refused::Section { tag: *tag });
     }
@@ -923,6 +985,11 @@ fn judged(
         return Err(malformed(
             "a world absorbs at its border or at the walls of its tiles, not both",
         ));
+    }
+    if sections.iter().any(|(tag, _)| *tag == TAIL)
+        && !sections.iter().any(|(tag, _)| *tag == TILES)
+    {
+        return Err(malformed("a tail section needs a tiles section"));
     }
     let absorb = absorbed(&header, &mut sections)?;
     let edge = match absorb {

@@ -118,9 +118,10 @@ pub enum Code {
     TilesSide,
     TilesWall,
     TilesAbsorb,
+    TilesTail,
 }
 
-pub const CODES: [Code; 114] = [
+pub const CODES: [Code; 115] = [
     Code::Parse,
     Code::LineTooLong,
     Code::InvalidRequest,
@@ -235,6 +236,7 @@ pub const CODES: [Code; 114] = [
     Code::TilesSide,
     Code::TilesWall,
     Code::TilesAbsorb,
+    Code::TilesTail,
 ];
 
 impl Code {
@@ -355,6 +357,7 @@ impl Code {
             Self::TilesSide => "tiles_side",
             Self::TilesWall => "tiles_wall",
             Self::TilesAbsorb => "tiles_absorb",
+            Self::TilesTail => "tiles_tail",
         }
     }
 
@@ -570,7 +573,7 @@ impl Code {
                 "Give plane or current true, not both: current names the plane itself."
             }
             Self::ReadForm => {
-                "Give since only with form changed, always with it, and mark only with form set or changed; give form absorbed or tiles only on a world made with tiles, without from, to, since, mark, bits or format, and cursor only with them."
+                "Give since only with form changed, always with it, and mark only with form set or changed; give form absorbed or tiles only on a world made with tiles, form tail only on one whose tiles keep a tail, each without from, to, since, mark, bits or format (tail also without plane or current), and cursor only with them."
             }
             Self::MarkUnknown => {
                 "Read with form set and mark true to take a new mark; marks are held in this server's memory only, so a save, an open, a restart and a rebuild after a lost device start without them."
@@ -668,6 +671,9 @@ impl Code {
             }
             Self::TilesAbsorb => {
                 "Give tiles or absorb, not both: tiles already zero a wall around every tile, the world's edge included."
+            }
+            Self::TilesTail => {
+                "Give tiles a tail of 1 to 64 frames (limits.tiles_tail_most), or leave it out for no ring; limit names 64."
             }
         }
     }
