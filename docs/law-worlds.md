@@ -193,10 +193,34 @@ The read moves 4 bytes a tile and bit back, whatever is set, and like every read
 
 | Code | When | `field` |
 |---|---|---|
-| `tiles_side` | a side that is not a power of two, under 8, or that does not divide the world's side; `limit` is the world's side on that axis | `$.tiles.side[k]` |
+| `tiles_side` | a side that is not a power of two, under 8, or that does not divide the world's side; `limit` is the world's side on that axis. A side above 1024 (`limits.tiles_side_most`) on an axis whose world side is at least 1024; `limit` is 1024 | `$.tiles.side[k]` |
 | `tiles_wall` | `w` under 1, or `2 w` not less than a side; `limit` is the thickest wall that fits | `$.tiles.wall` |
 | `tiles_absorb` | `tiles` and `absorb` both given | `$.absorb` |
 | `read_form` | `form` `absorbed` on a world without tiles (at `$.form`); `from`, `to`, `current`, `since`, `mark`, `bits` or `format` with it; `cursor` with another form | the field named |
+
+`grit_world_read` with `form` `tiles` answers, for every tile and bit with at least one cell whose bit is set, the numbers that tell a dead, still, repeating or moving start apart without reading its cells. The device makes them at the world's current frame, on the current plane of a world made with `alternate` (plane 0 of any other), or on `plane`, or on the current plane with `current` true, without a box:
+
+| Field | Meaning |
+|---|---|
+| `cursor` (argument) | the entry the answer starts at, tile times 32 plus bit; 0 if left out |
+| `entries` | `[tile, bit, count, [x0, y0, z0], [x1, y1, z1], hash]` of each tile and bit with a set cell from `cursor` on, ascending by tile then bit, at most 65536 a call (`limits.absorbed_entries`), and fewer when their text would pass 491520 bytes (`limits.absorbed_bytes`) |
+| `next` | when more entries follow: the entry to give as `cursor` for them |
+| `listed` | how many tiles and bits of the whole world have a set cell |
+| `plane` | the plane read |
+| `tiles` | `side`, `wall`, `lattice` and `count`, as the `absorbed` read names them |
+
+In an entry, `count` is the cells of tile `tile` with bit `bit` set, `[x0, y0, z0]` and `[x1, y1, z1]` are the least and greatest tile-local coordinate of those cells on each axis (a cell's coordinate less its tile's least corner), and `hash` is the wrapping 32-bit sum over those cells of `fmix32(dx | dy << 10 | dz << 20)`, where `(dx, dy, dz)` is the cell's tile-local coordinate less `[x0, y0, z0]` and `fmix32` is MurmurHash3's finaliser: `h ^= h >> 16; h *= 0x85ebca6b; h ^= h >> 13; h *= 0xc2b2ae35; h ^= h >> 16` on wrapping 32-bit words. The same shape anywhere in its tile so has the same `count` and `hash`. Tiles and bits with no set cell are not listed.
+
+```json
+{"world":0,"form":"tiles"}
+```
+
+The device makes the numbers in one submission for at most 4096 tiles (`limits.tiles_read_window`), a window, and the read takes the windows in turn: one pass resets the window's records, one adds every cell to its tile and bit's count and corners, and one, once the least corner is known, adds every cell's `fmix32` into the hash. Its lanes follow the cells of a dense world and the held bricks of a sparse one; a brick held as one word adds that word for each of its cells. The read moves 32 bytes a tile and bit of each window back, never a cell, and like every read it is not priced. The hash packs each offset into 10 bits, so `grit_world_create` takes no tile side above 1024 (`limits.tiles_side_most`), unless the world's side on that axis is under 1024, where the side must still divide it. A world with tiles keeps the window's records on the device, 8 words a tile and bit.
+
+| Code | When | `field` |
+|---|---|---|
+| `read_form` | `form` `tiles` on a world without tiles (at `$.form`); `from`, `to`, `since`, `mark`, `bits` or `format` with it | the field named |
+| `outside` | `cursor` past the tiles times 32 entries; `limit` is that number | `$.cursor` |
 
 ## Clearing bits of a box
 
