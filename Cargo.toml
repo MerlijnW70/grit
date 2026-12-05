@@ -39,6 +39,19 @@ indexing_slicing = "deny"
 opt-level = 3
 lto = "thin"
 
+[profile.quick]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 256
+incremental = true
+debug = false
+
+[profile.quick.package."*"]
+opt-level = 3
+codegen-units = 16
+incremental = false
+
 [[bin]]
 name = "pour"
 required-features = ["window"]
