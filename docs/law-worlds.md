@@ -252,6 +252,42 @@ The ring takes 8 + p·(1 + 256·tiles) words on the device. A frame of a world w
 | `read_form` | `form` `tail` on a world without tiles or whose tiles keep no tail (at `$.form`); `from`, `to`, `since`, `mark`, `bits`, `format`, `plane` or `current` with it | the field named |
 | `outside` | `cursor` past the tiles times 32 entries; `limit` is that number | `$.cursor` |
 
+### Classes: the tail classified on the device
+
+A search over many small starts needs one answer per start, not the ring of each. `grit_world_read` with `form` `classes` and `want`, a non-empty list of class names from `dead`, `still`, `periodic`, `moving`, `wall` and `other`, classifies every tile and bit of a world whose tiles keep a tail on the device, at the world's frame `f` (the ring's newest slot), and brings back only the tiles and bits of a wanted class. The classes are decided in this order:
+
+1. `wall`: the entry's `first_absorbed` is set; `period` and `[dx, dy, dz]` are 0.
+2. `dead`: the count at `f` is 0.
+3. For the least `q` from 1 to `min(p - 1, frames run)` whose frame `f - q` the ring holds with the count and hash of `f`: `still` when `q` is 1 and `periodic` with `period` `q` when the least corner did not move between the two frames; `moving` with `period` `q` and `[dx, dy, dz]` the least corner at `f` less the one at `f - q` when it did.
+4. `other`: none of the above, and every entry while the ring does not hold `f` (before any frame has run).
+
+The ring holds a frame by the rule of the `tail` read: frame 0, before any step, is never in it, so `q` reaches back only to frame 1. `count` is the count at `f` in every class, 0 when the ring does not hold `f`; `period` and the move are 0 outside `still`, `periodic` and `moving`, and `period` is 1 for `still`.
+
+The hash is translation-invariant, a sum over the cells of a mix of their offsets from the least corner, so equal count and hash with a moved corner is a translated copy. Two different patterns can share count and hash, so **a class is a candidate the host must confirm**, by reading the cells of the frames it compares; the `classes` read does not confirm it.
+
+| Field | Meaning |
+|---|---|
+| `want` (argument) | the classes to list; the answer repeats it |
+| `cursor` (argument) | the entry the answer starts at, tile times 32 plus bit; 0 if left out |
+| `entries` | `[tile, bit, class, period, [dx, dy, dz], count]` of each tile and bit from `cursor` on whose class `want` names, ascending by tile then bit, paged as the `tiles` read |
+| `next` | when more entries follow: the entry to give as `cursor` for them |
+| `totals` | the tiles and bits of each class over the whole world, whatever `want` and `cursor` |
+| `listed` | the tiles and bits of the whole world of a class `want` names |
+| `tail` | `p` |
+| `tiles` | `side`, `wall`, `lattice` and `count` |
+
+```json
+{"world":0,"form":"classes","want":["moving","periodic"]}
+```
+
+Three passes run in one submission. The entries are cut into windows of consecutive entries, one window a lane (`WINDOWS_MOST` in `src/branch/classes.rs` bounds the windows; a larger world puts more entries in a window). The first pass classifies each entry of its window, adds it to the totals and stores the window's count of hits, the entries from `cursor` on of a wanted class. The second pass, one workgroup, replaces those counts with their exclusive prefix sum, so every window knows the place of its first hit. The last pass classifies its window again and writes each hit at its place, in entry order. Only the totals and the hits come back, never a word for a tile and bit that is not wanted; at most one page of hits and the entry after it is written per read (`HITS_MOST`), and the next page is a read from `next`. A world whose tiles keep a tail holds the words of this read on the device next to its ring; like every read it is not priced. `tests/survey_classes.rs` checks every entry against the host's own classification of the `tail` and `absorbed` reads at the same frame.
+
+| Code | When | `field` |
+|---|---|---|
+| `read_form` | `form` `classes` on a world without tiles or whose tiles keep no tail (at `$.form`); `from`, `to`, `since`, `mark`, `bits`, `format`, `plane` or `current` with it; `want` with any other form | the field named |
+| `classes_want` | `want` missing, empty, or naming an unknown class | `$.want`, or `$.want[i]` for the unknown name |
+| `outside` | `cursor` past the tiles times 32 entries; `limit` is that number | `$.cursor` |
+
 ## Clearing bits of a box
 
 `grit_world_write` with `form` `clear` zeroes, on the device, the bits `bits` names (all 32 if left out) of every cell from `from` to `to`, corners included, on the planes `planes` names (every plane if left out; with `current` true the current plane). A box whose `from` is past its `to` on an axis wraps across the seam there. It wakes what changed, as a write does, and the answer names `cleared`, the words it changed.
